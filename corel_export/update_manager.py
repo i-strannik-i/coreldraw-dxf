@@ -177,6 +177,8 @@ def main():
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     root = tk.Tk()
+    from report_dialog import attach_callback_errors, show_failure
+    attach_callback_errors(root,'updater')
     automatic = '--auto' in sys.argv
     if automatic:
         root.withdraw()
@@ -215,6 +217,8 @@ def main():
                 else:
                     events.put(('release', automatic_release(source) if automatic else check_latest(source)))
             except Exception as error:
+                import traceback
+                events.put(('diagnostic_error',(str(error),traceback.format_exc())))
                 events.put(('error', str(error)))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -231,6 +235,9 @@ def main():
     def poll():
         while not events.empty():
             kind, value = events.get_nowait()
+            if kind=='diagnostic_error':
+                if not automatic:show_failure(root,value[0],'update',{'traceback':value[1]},component='updater')
+                continue
             state['busy'] = False
             state['release'] = value if kind == 'release' else None
             if kind == 'release':
@@ -262,12 +269,19 @@ def main():
 
 
 if __name__ == '__main__':
+    if '--test-report' in sys.argv:
+        from report_dialog import delivery_self_test
+        delivery_self_test('updater')
+        sys.exit(0)
     import win32api
     import win32event
     import winerror
     mutex = win32event.CreateMutex(None, False, 'Local\\SkladCorelDXFUpdater')
     try:
         if win32api.GetLastError() != winerror.ERROR_ALREADY_EXISTS:
-            main()
+            try:main()
+            except Exception as error:
+                from report_dialog import show_failure
+                show_failure(None,error,'update_startup',component='updater')
     finally:
         win32api.CloseHandle(mutex)

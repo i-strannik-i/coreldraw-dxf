@@ -59,9 +59,13 @@ def export_request(request, target, progress, confirm_warnings=None, *, precheck
         raise ValueError('Выходной файл должен иметь расширение .dxf.')
     if prechecked is not None and (not prechecked.get('complete') or any(i['kind']=='zero' for i in prechecked['issues'])):
         raise GeometryBlocked('Общая проверка не пройдена. Результаты во вкладке «Проверка». DXF не сохранён.')
-    report = convert(source, Path(request).parent / 'output', .1, progress, .1, page_index=page, connected=True, check_vectors=prechecked is None)
+    pending_text = bool(prechecked and prechecked.get('text_pending'))
+    report = convert(source, Path(request).parent / 'output', .1, progress, .1, page_index=page, connected=True, check_vectors=prechecked is None or pending_text)
     if prechecked is not None:
-        report['vector_check'] = prechecked
+        if pending_text or report.get('text_objects_outlined'):
+            report['source_vector_check'] = prechecked
+        else:
+            report['vector_check'] = prechecked
     validation = report.get('validation', {})
     open_warning = validation_message({'open_required': validation.get('open_required', [])})
     if open_warning:
@@ -106,6 +110,8 @@ def main():
     import winerror
     request = Path(sys.argv[1]).resolve(strict=True)
     root = tk.Tk()
+    from report_dialog import attach_callback_errors
+    attach_callback_errors(root,'exporter')
     root.withdraw()
     mutex = win32event.CreateMutex(None, False, 'Local\\SkladCorelDXFExport')
     duplicate = win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS
@@ -223,7 +229,8 @@ def main():
             except ConversionCancelled:
                 events.put(('cancelled', None))
             except Exception as exc:
-                (request.parent / 'error.txt').write_text(traceback.format_exc(), encoding='utf-8')
+                try:(request.parent / 'error.txt').write_text(traceback.format_exc(), encoding='utf-8')
+                except OSError:pass
                 events.put(('error', str(exc)))
             finally:
                 pythoncom.CoUninitialize()
@@ -268,6 +275,14 @@ def main():
                         stage.set('Не удалось экспортировать. Исходный CDR не изменён.')
                         append_log(data)
                         append_log('Технические подробности: ' + str(request.parent / 'error.txt'))
+                        try:
+                            from .report_dialog import show_failure
+                        except ImportError:
+                            from report_dialog import show_failure
+                        details={}
+                        try:details['traceback']=(request.parent/'error.txt').read_text(encoding='utf-8')
+                        except OSError:pass
+                        show_failure(root,data,'standalone_export',details)
                     return
             seconds = int(time.monotonic() - started)
             clock.set(f'Прошло {seconds // 60:02d}:{seconds % 60:02d}')
@@ -289,4 +304,11 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if '--test-report' in sys.argv:
+        from report_dialog import delivery_self_test
+        delivery_self_test('exporter')
+    else:
+        try:main()
+        except Exception as error:
+            from report_dialog import show_failure
+            show_failure(None,error,'standalone_export_startup')

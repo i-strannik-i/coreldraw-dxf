@@ -15,9 +15,11 @@ except ImportError:
 
 
 class ExportPanel:
-    def __init__(self, parent, prepare, on_busy, on_check, preflight=None, cancel_preflight=None):
+    def __init__(self, parent, prepare, on_busy, on_check, preflight=None, cancel_preflight=None, *, async_prepare=False, on_error=None):
         self.parent=parent
         self.prepare=prepare
+        self.async_prepare=async_prepare
+        self.on_error=on_error
         self.on_busy=on_busy
         self.on_check=on_check
         self.preflight=preflight
@@ -33,6 +35,7 @@ class ExportPanel:
         self.request=None
         self.source=None
         self.log_path=None
+        self.error_path=None
         self.return_to_check=False
         self.started=0
         self.stage=tk.StringVar(value='Готово к экспорту.')
@@ -94,6 +97,7 @@ class ExportPanel:
             return
         self.mutex=handle
         self.request=None;self.source=None;self.log_path=None
+        self.error_path=None
         self.prechecked=None
         self.cancelled.clear();self.decision_ready.clear();self.accepted=False
         self.return_to_check=False;self.last_logged=(None,0)
@@ -114,6 +118,7 @@ class ExportPanel:
             self.prepare_conversion()
         except Exception as error:
             self.append(str(error));self.finish('Не удалось начать экспорт. DXF не заменён.')
+            if self.on_error:self.on_error(error,'export_start',None)
 
     def preflight_done(self, result=None, error=None):
         if not self.busy:return
@@ -128,12 +133,28 @@ class ExportPanel:
     def prepare_conversion(self):
         try:
             self.stage.set('Подготовка временной копии чертежа…')
-            self.parent.update_idletasks()
-            self.request=Path(self.prepare()).resolve(strict=True)
+            self.cancel_button.configure(state='normal')
+            self.bar.configure(mode='indeterminate');self.bar.start(20)
+            if self.async_prepare:
+                self.prepare()
+            else:
+                self.preparation_done(self.prepare())
+        except Exception as error:
+            self.append(str(error));self.finish('Не удалось начать экспорт. DXF не заменён.')
+            if self.on_error:self.on_error(error,'export_prepare',None)
+
+    def preparation_done(self, request=None, error=None, trace=None):
+        if not self.busy:return
+        try:
+            if error is not None:raise RuntimeError(error)
+            self.request=Path(request).resolve(strict=True)
             self.source,target,scope,_=read_request(self.request)
             self.log_path=self.request.parent/'operations.log'
             self.log_path.write_text('',encoding='utf-8-sig')
             self.log_button.configure(state='normal')
+            if self.cancelled.is_set():
+                self.append('Экспорт отменён после подготовки копии.')
+                self.finish('Экспорт отменён. DXF не заменён.');return
             if target is None:
                 target=filedialog.asksaveasfilename(parent=self.parent,title='Сохранить DXF',
                     defaultextension='.dxf',filetypes=[('DXF','*.dxf')])
@@ -145,6 +166,8 @@ class ExportPanel:
             if self.prechecked is not None:
                 self.append('Общая проверка '+('использована повторно' if self.prechecked.get('reused') else 'завершена')+
                     f'. Перенесено дублей: {self.prechecked.get("duplicates_moved",0)}. Найдено мест: {len(self.prechecked["issues"])}. Результаты доступны во вкладке «Проверка».')
+                if self.prechecked.get('text_pending'):
+                    self.append(f'Текстовых объектов: {self.prechecked["text_pending"]}. Будут преобразованы в кривые и проверены во временной копии.')
             self.append('Область: '+('выделенные объекты.' if scope=='selection' else 'текущая страница.'))
             self.append('Оптимизация: прямые сохраняются прямыми, кривые упрощаются в пределах допуска 0,1 мм. '
                         'Масштаб 1:1, миллиметры. Автоматического замыкания нет.')
@@ -156,6 +179,7 @@ class ExportPanel:
             self.parent.after(100,self.poll)
         except Exception as error:
             self.append(str(error));self.finish('Не удалось начать экспорт. DXF не заменён.')
+            if self.on_error:self.on_error(error,'export_prepare',{'traceback':trace} if trace else None)
 
     def worker(self):
         import pythoncom
@@ -178,8 +202,11 @@ class ExportPanel:
             self.events.put(('done',result))
         except ConversionCancelled:self.events.put(('cancelled',None))
         except Exception as error:
-            try:(self.request.parent/'error.txt').write_text(traceback.format_exc(),encoding='utf-8')
-            except OSError:pass
+            try:
+                from .error_report import write_error_report
+            except ImportError:
+                from error_report import write_error_report
+            self.error_path=write_error_report(self.request,self.target,traceback.format_exc(),self.log_path)
             self.events.put(('error',str(error)))
         finally:pythoncom.CoUninitialize()
 
@@ -246,8 +273,18 @@ class ExportPanel:
                     message='Экспорт отменён. DXF не заменён.';self.append(message)
                 else:
                     message='Экспорт не завершён. Подробности в журнале.'
-                    self.append(data);self.append('Технические подробности: '+str(self.request.parent/'error.txt'))
+                    self.append(data)
+                    if self.error_path:self.append('Отчёт об ошибке: '+self.error_path)
+                    else:self.append('Не удалось сохранить отчёт об ошибке. Подробности показаны в этом окне.')
                 self.finish(message)
+                if kind=='error' and self.on_error:
+                    details={}
+                    if self.error_path:
+                        try:
+                            from save_outputs import io_path
+                            details['export_error']=io_path(self.error_path).read_text(encoding='utf-8-sig')
+                        except OSError:pass
+                    self.on_error(data,'export_conversion',details)
                 if kind=='done':self.bar.configure(value=100)
                 return
         seconds=int(time.monotonic()-self.started)

@@ -9,8 +9,23 @@ import tempfile
 import uuid
 
 
+def io_path(path):
+    """Use Windows extended paths without changing the machine's settings."""
+    value = os.path.abspath(path)
+    if os.name == 'nt' and not value.startswith('\\\\?\\'):
+        value = ('\\\\?\\UNC\\' + value[2:]) if value.startswith('\\\\') else ('\\\\?\\' + value)
+    return Path(value)
+
+
+def display_path(path):
+    value = str(path)
+    if value.startswith('\\\\?\\UNC\\'):
+        return '\\\\' + value[8:]
+    return value[4:] if value.startswith('\\\\?\\') else value
+
+
 def publish_file(source, target):
-    source, target = Path(source), Path(target)
+    source, target = io_path(source), io_path(target)
     if source.resolve() == target.resolve():
         raise ValueError('Output cannot replace itself')
     if target.is_symlink():
@@ -34,7 +49,7 @@ def publish_file(source, target):
         os.replace(staged, target)
     finally:
         Path(staged).unlink(missing_ok=True)
-    return str(backup) if backup else None
+    return display_path(backup) if backup else None
 
 
 def check_source(report):

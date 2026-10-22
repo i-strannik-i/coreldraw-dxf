@@ -26,8 +26,9 @@ def main():
     import ezdxf
     doc=ezdxf.readfile(target)
     text=list(doc.modelspace().query('MTEXT TEXT'))
-    assert text
-    print('PASS: INFO text retained, no false zero-length blocker; snapshot unchanged',flush=True)
+    assert not text
+    assert report['text_objects_outlined']
+    print('PASS: text outlined, no false zero-length blocker; snapshot unchanged',flush=True)
     print(target,flush=True)
 
 

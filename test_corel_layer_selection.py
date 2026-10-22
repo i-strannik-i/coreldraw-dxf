@@ -44,6 +44,16 @@ class LayerSelectionTests(unittest.TestCase):
         contours,_=session.snapshot(False)
         self.assertEqual([c['layer'] for c in contours],['CUT_OUT'])
 
+    def test_hidden_objects_and_hidden_groups_are_not_checked(self):
+        session=self.make_session()
+        session.page.Shapes[0].Visible=False
+        session.page.Shapes[1].Visible=False
+        session.page.Shapes[1].Type=7
+        session.page.Shapes[1].Shapes=[SimpleNamespace()]
+        contours,skipped=session.snapshot(False)
+        self.assertEqual(contours,[])
+        self.assertEqual(skipped,[])
+
     def test_legend_draws_all_kinds(self):
         from unittest.mock import Mock
         for kind,style in ISSUE_STYLES.items():

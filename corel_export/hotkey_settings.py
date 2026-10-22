@@ -53,7 +53,7 @@ def main_table(xml):
     if table is None:
         raise ValueError('Не найдена основная таблица горячих клавиш Corel.')
     if root.find(f'./items/itemData[@guid="{EXPORT}"]') is None:
-        raise ValueError('В этой рабочей среде не установлена команда Sklad DXF.')
+        raise ValueError('В этой рабочей среде не установлена команда CorelDXF.')
     return root, table
 
 
@@ -149,6 +149,8 @@ def run():
     captions = {}
     del app
     root = tk.Tk()
+    from report_dialog import attach_callback_errors, show_failure
+    attach_callback_errors(root,'hotkeys')
     root.title('Горячая клавиша DXF')
     root.geometry('560x350')
     root.resizable(False, False)
@@ -297,6 +299,7 @@ def run():
             state['key'] = None
             save.configure(state='disabled')
             status.set('Не удалось проверить: ' + str(exc))
+            show_failure(root,exc,'hotkey_check',component='hotkeys')
         return 'break'
 
     def poll():
@@ -311,6 +314,7 @@ def run():
             other.configure(state='disabled')
         except Exception as exc:
             cancel_wait()
+            show_failure(root,exc,'hotkey_save',component='hotkeys')
             status.set(str(exc) + '\nНичего не переназначено. Выберите сочетание заново.')
             field.configure(state='normal')
             state['key'] = None
@@ -333,6 +337,7 @@ def run():
                 notice.set('Можно закрыть это окно. Документ и настройки других команд не изменялись,\nкроме подтверждённого переназначения выбранного сочетания.')
             except Exception as exc:
                 status.set('Не удалось подтвердить сохранение: ' + str(exc))
+                show_failure(root,exc,'hotkey_assign',component='hotkeys')
                 save.configure(state='disabled')
             return
         # The conflict is shown before this explicit replace/save action.
@@ -355,12 +360,12 @@ def run():
 
 
 if __name__ == '__main__':
+    if '--test-report' in sys.argv:
+        from report_dialog import delivery_self_test
+        delivery_self_test('hotkeys')
+        sys.exit(0)
     try:
         run()
     except Exception as exc:
-        import tkinter as tk
-        from tkinter import messagebox
-        root = tk.Tk()
-        root.withdraw()
-        messagebox.showerror('Горячая клавиша DXF', str(exc), parent=root)
-        root.destroy()
+        from report_dialog import show_failure
+        show_failure(None,exc,'hotkey_startup',component='hotkeys')

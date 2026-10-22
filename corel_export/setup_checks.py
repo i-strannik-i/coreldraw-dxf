@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 import winreg
 
 if not getattr(sys, 'frozen', False):
@@ -96,7 +97,7 @@ def probe(output, installed=False, major=25):
         from .setup_corel import corel_running
     except ImportError:
         from setup_corel import corel_running
-    result = {'ok': False, 'kind': 'corel', 'message': ''}
+    result = {'ok': False, 'kind': 'corel', 'message': '', 'steps': [], 'requested_major': major}
     app = None
     pythoncom.CoInitialize()
     try:
@@ -104,14 +105,17 @@ def probe(output, installed=False, major=25):
             raise RuntimeError('Сохраните документы и закройте CorelDRAW. Проверка не закрывает ваши окна.')
         if major not in SUPPORTED_MAJORS:
             raise RuntimeError('Версия CorelDRAW не поддерживается этим установщиком.')
+        result['steps'].append('COM DispatchEx')
         app = win32com.client.DispatchEx(f'CorelDRAW.Application.{major}')
         actual = int(app.VersionMajor)
         if actual != major:
             raise RuntimeError('COM запустил другую версию CorelDRAW: ' + str(actual))
         result['version'] = str(app.Version)
         result['kind'] = 'vba'
+        result['steps'].append('InitializeVBA')
         if not app.InitializeVBA():
             raise RuntimeError('CorelDRAW не смог инициализировать VBA.')
+        result['steps'].append('GMSManager.Projects')
         count = int(app.GMSManager.Projects.Count)
         result['projects'] = count
         if not installed:
@@ -120,12 +124,17 @@ def probe(output, installed=False, major=25):
         # Access the runtime, not the VB project editor (which may be policy-blocked).
         if installed:
             result['kind'] = 'macro'
+            result['steps'].append('InstallationCheck macro')
             diagnostic = str(app.GMSManager.RunMacro('SkladCorelDXF', 'ExportDXF.InstallationCheck'))
             if diagnostic != 'SKLAD_DXF_OK':
                 raise RuntimeError('Макрос запустился, но не нашёл конвертер: ' + diagnostic)
         result.update(ok=True, kind='ok', message=version_label(major) + ' x64 и VBA работают.')
     except Exception as error:
         result['message'] = str(error)
+        result['exception_type'] = type(error).__name__
+        result['hresult'] = getattr(error, 'hresult', None)
+        result['winerror'] = getattr(error, 'winerror', None)
+        result['traceback'] = traceback.format_exc()
     finally:
         if app is not None:
             try:

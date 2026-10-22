@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+import traceback
 
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'engine'))
@@ -130,10 +131,11 @@ class CorelSession:
         if selection_only and not shapes:
             raise ValueError('Выделите объекты в CorelDRAW.')
         refs, contours, skipped = {}, [], []
+        self.text_ids = []
         def visit(items):
             for s in items:
                 name = s.Layer.Name
-                if excluded_layer(name) or not s.Layer.Visible:
+                if excluded_layer(name) or not s.Layer.Visible or not getattr(s, 'Visible', True):
                     continue
                 if s.Type==7:
                     visit(list(s.Shapes));continue
@@ -142,6 +144,8 @@ class CorelSession:
                 if progress:
                     progress(name,len(refs))
                 if s.Type not in (1,2,3):
+                    if s.Type == 6 and s.PowerClip is None:
+                        self.text_ids.append(int(s.StaticID))
                     skipped.append(int(s.StaticID));continue
                 if s.PowerClip is not None:
                     skipped.append(int(s.StaticID));continue
@@ -618,25 +622,102 @@ class CorelSession:
         self.join_source=None
 
 
-def main():
+def prepare_export_request(session, selection_only):
+    """Create the snapshot directly, without re-entering Corel's VBA engine.
+
+    Call only in the COM apartment that owns session. RunMacro can hang inside
+    Corel after preflight; the export path must not depend on a second macro.
+    """
+    import tempfile
+    session.current()
+    if selection_only and not session.app.ActiveSelectionRange.Count:
+        raise ValueError('Сначала выделите объекты в CorelDRAW.')
+    original_path = session.doc.FullFileName
+    was_dirty = bool(session.doc.Dirty)
+    page = session.doc.ActivePage.Index
+    # ActiveSelectionRange is a live Corel selection, not a saved copy.
+    selection = session.app.CreateShapeRange()
+    for shape in session.app.ActiveSelectionRange:
+        selection.Add(shape)
+    target = str(Path(original_path).with_suffix('.dxf')) if original_path else ''
+    jobs = Path(tempfile.gettempdir()) / 'SkladCorelDXF' / 'jobs'
+    jobs.mkdir(parents=True, exist_ok=True)
+    job = Path(tempfile.mkdtemp(prefix='export-', dir=jobs))
+    snapshot = job / 'snapshot.cdr'
+    try:
+        options = session.app.CreateStructSaveAsOptions()
+        options.Filter = 1795  # cdrCDR
+        options.Range = 2  # cdrSelection; snapshot always contains one page
+        options.EmbedVBAProject = False
+        if not selection_only:
+            for layer in session.doc.MasterPage.Layers:
+                # Corel stores ordinary document guidelines on the master page.
+                # They are technical helpers, not unsupported cutting objects.
+                if any(shape.Type != 9 for shape in layer.Shapes):
+                    raise ValueError('Объекты мастер-страницы: экспортируйте явное выделение.')
+            shapes = session.app.CreateShapeRange()
+            for shape in session.doc.ActivePage.Shapes:
+                if (shape.Type == 9 or not shape.Layer.Visible or not shape.Visible
+                        or shape.Layer.Name.strip().upper().startswith(('_DXF_CHECK_', '_DXF_DUPLICATES'))):
+                    continue
+                shapes.Add(shape)
+            if not shapes.Count:
+                raise ValueError('На текущем листе нет видимых объектов для экспорта.')
+            shapes.CreateSelection()
+            if session.app.ActiveSelectionRange.Count != shapes.Count:
+                selected = {int(shape.StaticID) for shape in session.app.ActiveSelectionRange}
+                missing = [f'{shape.Layer.Name} (ID {shape.StaticID}, блокировка: {bool(shape.Locked)})'
+                           for shape in shapes if int(shape.StaticID) not in selected]
+                raise ValueError('Corel не выделил видимые объекты: ' + '; '.join(missing[:20])
+                                 + '. Проверьте блокировку объектов и редактирование слоёв.')
+        session.doc.SaveAsCopy(str(snapshot), options)
+        request = job / 'request.txt'
+        request.write_text(f'{snapshot}\n{target}\n'+('selection' if selection_only else 'page')+'\n1\n', encoding='utf-16')
+        return str(request)
+    except Exception:
+        snapshot.unlink(missing_ok=True)
+        raise
+    finally:
+        if session.doc.FullFileName != original_path:
+            session.doc.FullFileName = original_path
+        if bool(session.doc.Dirty) != was_dirty:
+            session.doc.Dirty = was_dirty
+        session.doc.Pages(page).Activate()
+        session.doc.ClearSelection()
+        if selection.Count:
+            selection.CreateSelection()
+
+
+def main(startup_ready=None):
     import tkinter as tk
     from tkinter import ttk,messagebox
+    try:
+        from .report_dialog import show_failure, attach_callback_errors
+    except ImportError:
+        from report_dialog import show_failure, attach_callback_errors
     try:
         from .ui_shell import apply_theme, load_theme, save_theme, feedback, THEMES
         from .version import VERSION
         from .export_panel import ExportPanel
-        from .check_pipeline import SharedCheck
+        from .check_pipeline import SharedCheck, export_check_result
     except ImportError:
         from ui_shell import apply_theme, load_theme, save_theme, feedback, THEMES
         from version import VERSION
         from export_panel import ExportPanel
-        from check_pipeline import SharedCheck
+        from check_pipeline import SharedCheck, export_check_result
     root=tk.Tk(); root.title('CorelDRAW → DXF · '+VERSION+' beta')
+    attach_callback_errors(root,'plugin')
     root.geometry('790x780');root.minsize(750,720)
     frame=ttk.Frame(root,padding=16);frame.pack(fill='both',expand=True)
+    loading=ttk.Label(frame,text='Подключение к CorelDRAW…\nЕсли Corel не ответит за 20 секунд, плагин повторит подключение автоматически.',wraplength=700)
+    loading.pack(anchor='w',pady=24)
+    root.update_idletasks();root.update()
     try:session=CorelSession()
     except Exception as error:
-        messagebox.showerror('DXF',str(error),parent=root);root.destroy();return
+        if startup_ready and not startup_ready():
+            root.destroy();return
+        root.destroy();show_failure(None,error,'corel_connection');return
+    loading.destroy()
     header=ttk.Frame(frame);header.pack(fill='x',pady=(0,12))
     ttk.Label(header,text='CorelDRAW → DXF',style='Title.TLabel').pack(side='left')
     ttk.Label(header,text=VERSION+' beta · Strannik',style='Muted.TLabel').pack(side='left',padx=14)
@@ -659,7 +740,7 @@ def main():
     frame=check_tab
     def safe(action):
         try:action()
-        except Exception as error:messagebox.showerror('DXF',str(error),parent=root)
+        except Exception as error:show_failure(root,error,'plugin_action')
     def macro(name):
         session.app.GMSManager.RunMacro('SkladCorelDXF','ExportDXF.'+name)
     ttk.Label(export_tab,text='Сохранить чертёж в DXF',style='Title.TLabel').pack(anchor='w',pady=(0,8))
@@ -675,15 +756,15 @@ def main():
     ttk.Label(export_tab,textvariable=export_path,wraplength=820).pack(anchor='w',pady=(0,4))
     def prepare_export():
         if state['busy']:raise ValueError('Дождитесь завершения проверки или соединения векторов.')
-        session.current()
-        if export_scope.get()=='selection' and not session.app.ActiveSelectionRange.Count:
-            raise ValueError('Сначала выделите объекты в CorelDRAW.')
-        return session.app.GMSManager.RunMacro('SkladCorelDXF','ExportDXF.PrepareExport',export_scope.get()=='selection')
+        # SaveAsCopy delivers document events to the GUI's COM apartment.
+        # Keep that apartment pumping messages while the worker saves the copy.
+        commands.put(('export_prepare', export_scope.get()=='selection'))
     def export_busy(busy):
         notebook.tab(check_tab,state='disabled' if busy else 'normal')
         for option in export_options:option.configure(state='disabled' if busy else 'normal')
         status.set('Выполняется экспорт. Не редактируйте чертёж до завершения операции.' if busy else 'Готово. Итог экспорта и журнал находятся во вкладке «Экспорт».')
-    exporter=ExportPanel(export_tab,prepare_export,export_busy,lambda:notebook.select(check_tab))
+    exporter=ExportPanel(export_tab,prepare_export,export_busy,lambda:notebook.select(check_tab),async_prepare=True,
+        on_error=lambda error,stage,details:show_failure(root,error,stage,details))
     ttk.Label(help_tab,text='Памятка по слоям',style='Title.TLabel').pack(anchor='w',pady=(0,12))
     rows=[('INFO','Информационный текст. Без резки и гравировки.'),('#','Артикулы: гравировка на глубину 0,1 мм.'),
           ('CUT_OUT','Сквозной рез снаружи контура.'),('CUT_IN','Сквозной рез внутри контура.'),('CUT_ON','Рез по линии контура.'),
@@ -700,6 +781,7 @@ def main():
     ttk.Button(help_buttons,text='Обратная связь',style='Accent.TButton',command=lambda:feedback(root)).pack(side='left')
     ttk.Button(help_buttons,text='Обновления',command=lambda:safe(lambda:macro('ShowUpdates'))).pack(side='left',padx=8)
     ttk.Button(help_buttons,text='Горячая клавиша',command=lambda:safe(lambda:macro('ShowHotkeys'))).pack(side='left')
+    ttk.Button(help_buttons,text='Сообщить о проблеме',command=lambda:show_failure(root,'Сообщение пользователя о работе плагина','user_report')).pack(side='left',padx=8)
     if '--legacy-join' in sys.argv:
         status.set('Исходные векторы не изменяются при предпросмотре.')
         root.minsize(630,350)
@@ -881,6 +963,7 @@ def main():
                                 if skipped_summary:summary+='\n\n'+skipped_summary
                                 messages.put(('join_preview',(revision,summary,join_session.join_changed,None,join_session.join_incomplete)))
                             except Exception as error:
+                                if not isinstance(error,InterruptedError):messages.put(('runtime_failure',('optimization',str(error),traceback.format_exc())))
                                 messages.put(('join_preview',(revision,None,None,str(error),True)))
                         elif command=='join_apply':
                             started=time.monotonic()
@@ -888,6 +971,12 @@ def main():
                             before,after=join_session.join_counts
                             details=(join_session.join_network['connectors'],join_session.join_network['max_connector']) if join_session.join_optimize_path else None
                             messages.put(('join_applied',(before,after,time.monotonic()-started,details,join_session.join_layer_reports+([join_session.join_skipped_summary()] if join_session.join_skipped_summary() else []))))
+                        elif command=='export_prepare':
+                            try:
+                                request = prepare_export_request(worker_session, data)
+                                messages.put(('export_prepared', (request, None)))
+                            except Exception as error:
+                                messages.put(('export_prepared', (None, str(error),traceback.format_exc())))
                         elif command in ('scan','export_check'):
                             value,only_selected,checked_layers,update_marks=data
                             def reading(layer,count):
@@ -916,8 +1005,12 @@ def main():
                             elif command=='mark':worker_session.mark(data,cancel_event.is_set)
                             elif command=='clear':worker_session.clear_marks()
                             messages.put(('action_done',command))
-                    except Exception as error:messages.put(('export_error' if command=='export_check' else 'error',str(error)))
-            except Exception as error:messages.put(('error',str(error)))
+                    except Exception as error:
+                        if not isinstance(error,InterruptedError):messages.put(('runtime_failure',(command,str(error),traceback.format_exc())))
+                        messages.put(('export_error' if command=='export_check' else 'error',str(error)))
+            except Exception as error:
+                messages.put(('runtime_failure',('worker_startup',str(error),traceback.format_exc())))
+                messages.put(('error',str(error)))
             finally:pythoncom.CoUninitialize()
         threading.Thread(target=background,daemon=True).start()
         names={'intersection':'Пересечение/касание','overlap':'Наложение','open':'Открытый конец','zero':'Нулевой участок','duplicate':'Дубли'}
@@ -1000,6 +1093,13 @@ def main():
         def poll():
             while not messages.empty():
                 kind,data=messages.get()
+                if kind=='runtime_failure':
+                    stage,message,trace=data
+                    show_failure(root,message,stage,{'traceback':trace})
+                    continue
+                if kind=='export_prepared':
+                    exporter.preparation_done(*data)
+                    continue
                 if kind=='join_geometry_changed':
                     schedule_join_geometry()
                 elif kind=='progress':
@@ -1109,11 +1209,8 @@ def main():
                     status.set(f'Проверено контуров: {count}. Допуск: {value:g} мм. Найдено мест: {len(result["issues"])}. Пропущено объектов: {len(skipped)}. '+(('Выберите строку — Corel выделит и приблизит место.' if result['issues'] else 'По проверенным критериям проблем не найдено.') if result['complete'] else 'Достигнут лимит: результат НЕ полный.'))
                     status.set(status.get()+(' После соединения: «Показать метки» добавит метки. Ctrl+Z отменяет соединение.' if result.get('after_join') else (' Метки обновлены.' if result['marks_updated'] else ' Прежние метки сохранены.')))
                     if kind=='export_result':
-                        error=None
-                        if not result['complete']:error='Проверка не завершена. Экспорт остановлен.'
-                        elif skipped:error='Есть непроверенные объекты. Экспорт остановлен; проверьте журнал.'
-                        elif any(i['kind']=='zero' for i in result['issues']):error='Обнаружены нулевые участки. Исправьте их во вкладке «Проверка».'
-                        exporter.preflight_done(dict(result,duplicates_moved=data['duplicates_moved'],reused=data['reused']),error)
+                        checked,error=export_check_result(data)
+                        exporter.preflight_done(checked,error)
                         if exporter.busy:
                             notebook.tab(check_tab,state='normal')
                             for control in (check,marks,clear,tolerance_entry,join_check,join_apply,join_cancel,join_entry,join_optimize_control,*join_scope_controls,*check_scope_controls):
@@ -1246,14 +1343,35 @@ def main():
             except (OSError,ValueError,TypeError):pass
             root.after(350,switch_requested_tab)
         switch_requested_tab()
+    if startup_ready and not startup_ready():
+        root.destroy()
+        return
     root.mainloop()
 
 
 if __name__=='__main__':
+    if '--test-report' in sys.argv:
+        from report_dialog import delivery_self_test
+        delivery_self_test('plugin')
+        sys.exit(0)
+    if '--report-startup-failure' in sys.argv:
+        from report_dialog import show_failure
+        log=Path(os.environ['LOCALAPPDATA'])/'SkladCorelDXF/startup.log'
+        show_failure(None,'Corel не ответил при запуске плагина','corel_startup_timeout',
+                     {'startup_log':log.read_text(encoding='utf-8')[-64000:] if log.exists() else 'No log'})
+        sys.exit(0)
     import win32api
     import win32event
     import winerror
+    from startup_guard import StartupGuard, recover_startup, wait_for_previous_process, log_startup
+    attempt=int(sys.argv[sys.argv.index('--startup-attempt')+1]) if '--startup-attempt' in sys.argv else 0
+    if '--restart-after-pid' in sys.argv:
+        previous_pid=int(sys.argv[sys.argv.index('--restart-after-pid')+1])
+        if not wait_for_previous_process(previous_pid):
+            log_startup('previous instance did not exit; retry cancelled')
+            sys.exit(76)
     mutex=win32event.CreateMutex(None,False,'Local\\SkladCorelDXFMainWindow')
+    guard=None
     try:
         if win32api.GetLastError()==winerror.ERROR_ALREADY_EXISTS:
             request=Path(os.environ['LOCALAPPDATA'])/'SkladCorelDXF/open-tab.json'
@@ -1263,6 +1381,19 @@ if __name__=='__main__':
             temp.write_text(json.dumps({'tab':mode,'created':time.time()}),encoding='utf-8')
             os.replace(temp,request)
         else:
-            main()
+            log_startup('GUI startup; attempt=' + str(attempt))
+            guard=StartupGuard(lambda:recover_startup(attempt)).start()
+            def ready():
+                accepted=guard.ready()
+                if accepted:log_startup('GUI ready')
+                return accepted
+            try:main(startup_ready=ready)
+            except Exception as error:
+                guard.ready()
+                from report_dialog import show_failure
+                show_failure(None,error,'plugin_startup')
     finally:
+        if guard:
+            guard.ready()
+            if guard.expired:guard.thread.join(timeout=5)
         win32api.CloseHandle(mutex)

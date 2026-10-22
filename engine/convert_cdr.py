@@ -79,41 +79,6 @@ def rgb(color):
     return int(copy.RGBRed), int(copy.RGBGreen), int(copy.RGBBlue)
 
 
-def add_text_entity(drawing, shape, scale, layer, color):
-    from ezdxf.colors import rgb2int
-    story = shape.Text.Story
-    text = str(story.Text).rstrip('\r\n')
-    font = str(story.Font)
-    size = abs(float(story.Size))
-    if not text or not math.isfinite(size) or size <= 0:
-        raise ValueError('Не удалось определить размер шрифта текста на слое '+layer)
-    angle = float(shape.RotationAngle)
-    cx,cy = float(shape.CenterX),float(shape.CenterY)
-    # Measure the text frame without rotation on a disposable duplicate.
-    duplicate = shape.Duplicate()
-    try:
-        if angle:
-            duplicate.RotateEx(-angle,cx,cy)
-        x,y = float(duplicate.LeftX),float(duplicate.TopY)
-    finally:
-        duplicate.Delete()
-    radians = math.radians(angle)
-    insertion = ((cx+(x-cx)*math.cos(radians)-(y-cy)*math.sin(radians))*scale,
-                 (cy+(x-cx)*math.sin(radians)+(y-cy)*math.cos(radians))*scale)
-    style_name = 'CDR_'+hashlib.sha256(font.encode('utf-8')).hexdigest()[:12]
-    if style_name not in drawing.styles:
-        style = drawing.styles.new(style_name)
-        style.set_extended_font_data(font)
-    escaped = text.replace('\\','\\\\').replace('{','\\{').replace('}','\\}')
-    escaped = escaped.replace('\r\n','\n').replace('\r','\n').replace('\n','\\P')
-    drawing.modelspace().add_mtext(escaped,dxfattribs={
-        'layer':layer,'true_color':rgb2int(color),'style':style_name,
-        'char_height':size*25.4/72,'insert':insertion,'rotation':angle,
-        'attachment_point':1,'width':0})
-    return {'text':text,'font':font,'font_size_pt':size,'rotation':angle,
-            'layer':layer,'insert_mm':insertion}
-
-
 def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0, *, page_index=None, connected=False, check_vectors=False):
     progress = progress or (lambda stage, **details: None)
     started = time.monotonic()
@@ -179,13 +144,15 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
                 scale = app.ConvertUnits(1, document.Unit, 3)
                 # Master-page objects require a separate page-placement implementation.
                 for master in document.MasterPage.Layers:
-                    if master.Shapes.Count:
+                    if any(shape.Type != 9 for shape in master.Shapes):
                         raise ValueError('Объекты мастер-страницы пока не поддерживаются: '+master.Name)
 
                 for layer in document.Pages.Item(chosen_page).Layers:
+                    if not layer.Visible:
+                        continue
                     if layer.Name.strip().upper().startswith(('_DXF_CHECK_', '_DXF_DUPLICATES')):
                         continue
-                    if layer.Shapes.Count == 0 and layer.Name == 'Guides':
+                    if layer.Name == 'Guides' and all(shape.Type == 9 for shape in layer.Shapes):
                         continue
                     name = layer.Name
                     progress('Обработка слоя', layer=name, segments=segment_count, contours=contour_count)
@@ -199,12 +166,16 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
                     colors = set()
                     transfer.append('H\t'+name)
 
-                    def emit_shapes(shapes, write_dxf=True):
+                    def emit_shapes(shapes, write_dxf=True, text_color=None):
                         nonlocal contour_count, segment_count
                         for shape in list(shapes):
+                            if not getattr(shape, 'Visible', True):
+                                continue
+                            if shape.Type == 9:  # cdrGuidelineShape: editor helper
+                                continue
                             progress('Чтение объектов', layer=name, segments=segment_count, contours=contour_count)
                             if shape.Type == 7:
-                                emit_shapes(shape.Shapes,write_dxf)
+                                emit_shapes(shape.Shapes,write_dxf,text_color)
                                 continue
                             if shape.Type not in (1,2,3,6):
                                 raise ValueError(f'Неподдерживаемый тип объекта {shape.Type} на слое {name}')
@@ -214,23 +185,19 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
                             except AttributeError:
                                 pass
                             shape_dxf = write_dxf
-                            if shape.Type == 6 and name.strip().upper() == 'INFO' and write_dxf:
-                                text_color = rgb(shape.Fill.UniformColor) if shape.Fill.Type == 1 else base_color
-                                report['editable_dxf_text'].append(add_text_entity(drawing,shape,scale,name,text_color))
-                                colors.add(text_color)
-                                layer_info['entities'] += 1
-                                shape_dxf = False
-                                # Standalone DXF already contains editable text; no glyph outlines are needed.
-                                if connected:
-                                    continue
+                            glyph_color = text_color
                             if shape.Type == 6:
                                 report['text_objects_outlined'] += 1
+                                glyph_color = rgb(shape.Fill.UniformColor) if shape.Fill.Type == 1 else base_color
+                                progress('Преобразование текста в кривые', layer=name, contours=contour_count)
                             if shape.Type != 3:
                                 shape.ConvertToCurves()
                                 if shape.Type == 7:
-                                    emit_shapes(shape.Shapes,shape_dxf)
+                                    emit_shapes(shape.Shapes,shape_dxf,glyph_color)
                                     continue
-                            color = rgb(shape.Outline.Color) if shape.Outline.Type != 0 else base_color
+                                if shape.Type != 3:
+                                    raise ValueError('Не удалось преобразовать объект в кривые. Слой: ' + name)
+                            color = glyph_color if glyph_color is not None else (rgb(shape.Outline.Color) if shape.Outline.Type != 0 else base_color)
                             colors.add(color)
                             attrs = {'layer':name, 'true_color':rgb2int(color)}
                             curve = shape.Curve
@@ -245,7 +212,7 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
                                 phase_started = time.monotonic()
                                 original_segments = decode_subpath(
                                     subpath.GetCurveInfo(), scale, expected_count, closed)
-                                if check_vectors and shape_dxf and name.strip().upper() != 'INFO':
+                                if shape_dxf and name.strip().upper() != 'INFO':
                                     audit_contours.append(dict(id=int(shape.StaticID), layer=name,
                                         closed=closed, segments=original_segments))
                                 if closed:
@@ -320,7 +287,7 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
         raise RuntimeError('Исходный файл изменился во время преобразования. Итоговый DXF не сохранён.')
     if not len(model):
         raise ValueError('Не найдены векторы, пригодные для экспорта.')
-    if check_vectors:
+    if check_vectors or report['text_objects_outlined']:
         from vector_audit import audit as audit_vectors
         def audit_progress(layer, index, total, stage, done, count):
             progress('Проверка векторов: ' + stage, layer=layer, optimized=done, total=count)
@@ -345,8 +312,6 @@ def convert(source, output_dir, tolerance=0, progress=None, optimize_tolerance=0
     report['dxf'] = str(target)
     if report['text_objects_outlined']:
         report['warnings'].append('Текст преобразован в кривые во временной копии. Сравните его внешний вид с исходником в CorelDRAW.')
-    if report['editable_dxf_text']:
-        report['warnings'].append('Текст слоя INFO сохранён в DXF как редактируемый текст (MTEXT). Размер шрифта берётся из исходника, положение приближённое. Смешанное форматирование, зеркальное отражение и текстовые эффекты не переносятся. Проверьте вид и расположение текста после открытия DXF.' + ('' if connected else ' При передаче контуров в Aspire текст остаётся кривыми.'))
     (output_dir/'report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     return report
 

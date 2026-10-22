@@ -1,4 +1,4 @@
-"""Shared beta UI styling and explicit, previewed GitHub feedback."""
+"""Shared beta UI styling and explicit email feedback."""
 import json
 import os
 from pathlib import Path
@@ -6,8 +6,6 @@ import re
 import tempfile
 import tkinter as tk
 from tkinter import ttk, messagebox
-import urllib.parse
-import webbrowser
 
 try:
     from .version import VERSION
@@ -99,13 +97,13 @@ def latest_log():
 
 
 def feedback(root):
-    win=tk.Toplevel(root);win.title('Обратная связь · GitHub');win.geometry('660x610');win.minsize(600,540)
+    win=tk.Toplevel(root);win.title('Обратная связь · почта');win.geometry('660x610');win.minsize(600,540)
     style=ttk.Style(root)
     text_style=dict(background=style.lookup('TEntry','fieldbackground'),foreground=style.lookup('TEntry','foreground'),
                     insertbackground=style.lookup('TEntry','foreground'),relief='solid',borderwidth=1,padx=8,pady=6)
     frame=ttk.Frame(win,padding=18);frame.pack(fill='both',expand=True)
     ttk.Label(frame,text='Жалоба или предложение',style='Title.TLabel').pack(anchor='w')
-    ttk.Label(frame,text='Обращение будет публичным. Не указывайте данные заказчиков.\nОкончательная публикация — на GitHub под вашей учётной записью.',style='Muted.TLabel').pack(anchor='w',pady=10)
+    ttk.Label(frame,text='Сообщение отправится через Web3Forms на strannik.rvs@yandex.ru.\nЧертежи не прикладываются.',style='Muted.TLabel').pack(anchor='w',pady=10)
     kind=tk.StringVar(value='Ошибка')
     ttk.Combobox(frame,textvariable=kind,values=('Ошибка','Предложение'),state='readonly',width=20).pack(anchor='w')
     title=tk.StringVar()
@@ -129,9 +127,12 @@ def feedback(root):
         if len(body)>1800 or len(title.get())>120:
             messagebox.showwarning('Обратная связь','Сократите заголовок до 120, а сообщение до 1800 символов.',parent=win);return
         body=f'Версия: {VERSION} beta\nТип: {kind.get()}\n\n'+body
-        if include.get():body+='\n\nЖурнал (проверьте перед публикацией):\n```text\n'+clean_log(preview.get('1.0','end'))+'\n```'
-        url='https://github.com/i-strannik-i/coreldraw-dxf/issues/new?'+urllib.parse.urlencode({'title':title.get(),'body':body})
-        if len(url)>8000:
-            messagebox.showwarning('Обратная связь','Сократите журнал или снимите галочку вложения.',parent=win);return
-        webbrowser.open(url)
-    ttk.Button(frame,text='Просмотреть и отправить на GitHub',command=send,style='Accent.TButton').pack(anchor='e',pady=(14,0))
+        if include.get():body+='\n\nЖурнал (проверьте перед отправкой):\n```text\n'+clean_log(preview.get('1.0','end'))+'\n```'
+        try:
+            from .report_dialog import create_report, show_report
+        except ImportError:
+            from report_dialog import create_report, show_report
+        report=create_report(body,'user_feedback',{'title':title.get(),'kind':kind.get()})
+        win.destroy()
+        show_report(root,report,auto_send=True)
+    ttk.Button(frame,text='Отправить на почту',command=send,style='Accent.TButton').pack(anchor='e',pady=(14,0))

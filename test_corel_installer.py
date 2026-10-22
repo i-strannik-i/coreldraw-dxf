@@ -65,6 +65,7 @@ class InstallerTests(unittest.TestCase):
             for name in source.namelist():
                 content = source.read(name)
                 if name == 'content/workspace.xml':
+                    content = content.replace(b'CorelDXF', b'Sklad DXF')
                     content = content.replace((f'guidRef="{BAR}" dock="top"').encode(),
                                               (f'guidRef="{BAR}" dock="left"').encode())
                 target.writestr(name, content)
@@ -72,6 +73,10 @@ class InstallerTests(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(result)) as archive:
             root = ET.fromstring(archive.read('content/workspace.xml'))
             self.assertEqual(root.find(f'.//toolbar[@guidRef="{BAR}"]').get('dock'), 'left')
+            panel = root.find(f'.//commandBarData[@guid="{BAR}"]')
+            self.assertEqual(panel.get('userCaption'), 'CorelDXF')
+            self.assertEqual(panel.get('nonLocalizableName'), 'CorelDXF')
+            self.assertEqual(len(root.findall(f'.//commandBarData[@guid="{BAR}"]')), 1)
 
     def test_missing_anchor_fails_without_result(self):
         with self.assertRaises(ValueError):

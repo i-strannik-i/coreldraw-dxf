@@ -61,7 +61,7 @@ def merge_workspace(data, icons):
     xml = re.sub(r'<commandBarData\b(?=[^>]*\bguid="' + BAR
                  + r'")[^>]*?(?:/>|>.*?</commandBarData>)', '', xml, flags=re.S)
     definition = ('<commandBarData guid="' + BAR + '" type="toolbar" '
-                  'nonLocalizableName="Sklad DXF" userCaption="Sklad DXF" userCreated="true">'
+                  'nonLocalizableName="CorelDXF" userCaption="CorelDXF" userCreated="true">'
                   '<toolbar type="toolbar" dock="fill" itemFace="textRightOfImage">' + refs + '</toolbar></commandBarData>')
     xml = xml.replace('</commandBars>', definition + '</commandBars>', 1)
     if not root.findall(f'.//toolbar[@guidRef="{BAR}"]'):

@@ -138,3 +138,49 @@ class InlineExportTests(unittest.TestCase):
         self.panel.start()
         self.assertFalse(self.panel.busy);self.assertIsNone(self.panel.mutex)
         self.assertIn('Нет выделения',self.panel.text.get('1.0','end'))
+
+    def test_async_preparation_keeps_ui_responsive_and_converts_when_ready(self):
+        scheduled=[];ticked=[]
+        self.panel.async_prepare=True
+        self.panel.prepare=lambda:scheduled.append(True)
+        with patch.object(export_panel,'export_request',return_value={'check_status':'Готово'}) as convert:
+            self.panel.start()
+            self.assertEqual(scheduled,[True])
+            self.root.after(0,lambda:ticked.append(True));self.root.update()
+            self.assertEqual(ticked,[True]);convert.assert_not_called()
+            self.panel.preparation_done(self.request);self.wait()
+            convert.assert_called_once()
+
+    def test_cancel_during_async_preparation_never_starts_conversion(self):
+        self.panel.async_prepare=True;self.panel.prepare=lambda:None
+        with patch.object(export_panel,'export_request') as convert:
+            self.panel.start();self.panel.cancel()
+            self.assertTrue(self.panel.busy)
+            self.panel.preparation_done(self.request)
+            convert.assert_not_called()
+        self.assertFalse(self.panel.busy);self.assertIsNone(self.panel.mutex)
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.target.read_bytes(),b'previous DXF')
+
+    def test_async_preparation_error_releases_lock_and_allows_retry(self):
+        self.panel.async_prepare=True;self.panel.prepare=lambda:None
+        self.panel.start();self.panel.preparation_done(error='Corel busy')
+        self.assertFalse(self.panel.busy);self.assertIsNone(self.panel.mutex)
+        self.assertIn('Corel busy',self.panel.text.get('1.0','end'))
+        self.changes.clear()
+        with patch.object(export_panel,'export_request',return_value={'check_status':'Готово'}):
+            self.panel.start();self.panel.preparation_done(self.request);self.wait()
+
+    def test_export_failure_is_available_for_email_with_original_trace(self):
+        reported=[];self.panel.on_error=lambda *args:reported.append(args)
+        with patch.object(export_panel,'export_request',side_effect=RuntimeError('COM export failed')):
+            self.panel.start();self.wait()
+        self.assertEqual(len(reported),1)
+        self.assertEqual(reported[0][1],'export_conversion')
+        self.assertIn('Traceback',reported[0][2]['export_error'])
+
+    def test_preparation_failure_preserves_worker_trace_for_email(self):
+        reported=[];self.panel.on_error=lambda *args:reported.append(args)
+        self.panel.async_prepare=True;self.panel.prepare=lambda:None
+        self.panel.start();self.panel.preparation_done(error='Corel busy',trace='Original worker traceback')
+        self.assertEqual(reported[0][2]['traceback'],'Original worker traceback')
