@@ -27,7 +27,7 @@ class LongPublicationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             source, target = Path(temp)/'source.dxf', Path(temp)/'target.dxf'
             source.write_bytes(b'new');target.write_bytes(b'old')
-            with patch('engine.save_outputs.shutil.copyfileobj', side_effect=OSError('backup failed')):
+            with patch('engine.save_outputs.os.replace', side_effect=OSError('backup failed')):
                 with self.assertRaises(OSError):publish_file(source, target)
             self.assertEqual(target.read_bytes(), b'old')
             self.assertEqual(list(Path(temp).glob('.cdr-import-*')), [])

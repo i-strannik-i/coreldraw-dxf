@@ -42,11 +42,24 @@ def publish_file(source, target):
             backup_dir.mkdir(exist_ok=True)
             stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
             backup = backup_dir / (target.stem + '_' + stamp + '_' + uuid.uuid4().hex[:8] + target.suffix)
-            with target.open('rb') as old, backup.open('xb') as saved:
-                shutil.copyfileobj(old, saved)
-            if hashlib.sha256(backup.read_bytes()).digest() != hashlib.sha256(target.read_bytes()).digest():
-                raise RuntimeError('Existing output changed during backup; not overwritten')
-        os.replace(staged, target)
+            # Keep the original file itself. Reading a cloud placeholder can
+            # fail when its provider cannot download it; a same-volume rename
+            # preserves its identity and contents without requiring hydration.
+            os.replace(target, backup)
+        try:
+            os.replace(staged, target)
+        except Exception as publish_error:
+            if backup is not None:
+                try:
+                    os.replace(backup, target)
+                except Exception as restore_error:
+                    raise RuntimeError(
+                        'Не удалось сохранить DXF и вернуть прежнее имя файла. '
+                        'Прежний файл сохранён здесь: ' + display_path(backup)
+                        + '. Ошибка сохранения: ' + str(publish_error)
+                        + '. Ошибка восстановления: ' + str(restore_error)
+                    ) from publish_error
+            raise
     finally:
         Path(staged).unlink(missing_ok=True)
     return display_path(backup) if backup else None
