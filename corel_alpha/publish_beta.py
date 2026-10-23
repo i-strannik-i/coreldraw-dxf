@@ -45,7 +45,9 @@ PowerClip и объекты мастер-страницы пока не подд
     try:release=request(api+'/releases/tags/'+tag)
     except urllib.error.HTTPError as error:
         if error.code!=404:raise
-        release=request(api+'/releases','POST',{'tag_name':tag,'target_commitish':sha,'name':'CorelDXF Beta '+info['version']+' — встроенная панель','body':body,'draft':True,'prerelease':True})
+        drafts=[r for r in request(api+'/releases?per_page=100') if r.get('tag_name')==tag]
+        if len(drafts)>1:raise RuntimeError('Multiple release drafts exist for this version')
+        release=drafts[0] if drafts else request(api+'/releases','POST',{'tag_name':tag,'target_commitish':sha,'name':'CorelDXF Beta '+info['version']+' — встроенная панель','body':body,'draft':True,'prerelease':True})
     for path in (installer,manifest):
         digest='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()
         existing=next((a for a in release.get('assets',[]) if a['name']==path.name),None)
