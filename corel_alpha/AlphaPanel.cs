@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections;
 using System.Collections.Generic;
@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows;
@@ -14,29 +15,44 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace CorelDXFAlpha {
+    public class UserActionRequiredException : InvalidOperationException {
+        public UserActionRequiredException(string message):base(message){}
+    }
     public class AlphaPanel : UserControl {
-        const string Version="0.13.1";
+        const string Version="0.15.9";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
         CheckBox selected,optimized;
         Button export,check,preview,cancel,mail,clearMarks;
-        Button updates;
+        Button updates,repair,repairAll;
+        Window helpWindow;
         TextBlock updateStatus;
         bool checkingUpdates,startedUpdateCheck;
         string updateJob;
         Dictionary<string,object> updateInfo;
         DispatcherTimer updateTimer;
         ListBox issueList;
+        RowDefinition issueRow;
+        GridSplitter issueSplitter;
+        double issueAreaHeight=180;
         dynamic checkedDocument;
         int checkedPage;
         double checkedScale;
         List<object> issueMarkers=new List<object>();
+        List<Dictionary<string,object>> shownIssues=new List<Dictionary<string,object>>();
         bool busy,cancelled;
         string job;
         int serial,textCount,readShapes,skippedBitmaps;
+        ComboBox cuttingProfile;
+        CheckBox separateTrash,separateNear,joinEnabled,routeEnabled;
+        TextBox joinTolerance;
+        List<object> excludedObjects=new List<object>();
+        int convertedShapes;
         List<object> contours;
         dynamic scratch;
+        bool captureFromDisk;
+        bool infoOmitted,acceptInfoOmission;
         JavaScriptSerializer json=new JavaScriptSerializer {MaxJsonLength=int.MaxValue,RecursionLimit=200};
         string Home {get{return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CorelDXFAlpha");}}
         string Worker {get{return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),"worker","CorelDXFAlpha.Worker.exe");}}
@@ -47,22 +63,73 @@ namespace CorelDXFAlpha {
             var root=new Grid {Margin=new Thickness(14)};
             root.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});root.RowDefinitions.Add(new RowDefinition());
             var top=new StackPanel();root.Children.Add(top);
-            top.Children.Add(new TextBlock {Text="CorelDXF Beta",FontSize=23,FontWeight=FontWeights.Bold});
+            var heading=new DockPanel();top.Children.Add(heading);
+            var help=new Button {Content="Справка",Padding=new Thickness(8,4,8,4),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Center,ToolTip="Назначение слоёв и правила экспорта"};
+            help.Click+=(s,e)=>ShowHelp();DockPanel.SetDock(help,Dock.Right);heading.Children.Add(help);
+            heading.Children.Add(new TextBlock {Text="CorelDXF Beta",FontSize=23,FontWeight=FontWeights.Bold});
             top.Children.Add(new TextBlock {Text=Version,Margin=new Thickness(0,5,0,14)});
             top.Children.Add(new TextBlock {Text="Экспорт текущего листа в миллиметрах. Результат: *.dxf",TextWrapping=TextWrapping.Wrap});
             selected=new CheckBox {Content="Только выделенные объекты",Foreground=Brushes.White,Margin=new Thickness(0,12,0,8)};top.Children.Add(selected);
-            optimized=new CheckBox {Content="Оптимизировать DXF · допуск 0,1 мм",IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,10)};top.Children.Add(optimized);
+            cuttingProfile=new ComboBox {Margin=new Thickness(0,0,0,8)};
+            cuttingProfile.Items.Add("Плоттер · 0,02 мм");cuttingProfile.Items.Add("Лазер · 0,05 мм");cuttingProfile.Items.Add("Фрезеровка · 0,10 мм");cuttingProfile.SelectedIndex=2;cuttingProfile.ToolTip="Плоттер: только прямые отрезки. Лазер и фрезеровка: отрезки и дуги. Допуск — суммарный для упрощения и записи DXF.";top.Children.Add(cuttingProfile);
+            separateNear=new CheckBox {Content="Почти дубли · смещение до 0,2 мм",IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,8),ToolTip="Только замкнутые контуры одной формы и размера внутри одного слоя; смещение до 0,2 мм и до 5% меньшего габарита. Один остаётся, остальные переносятся на непечатный слой с ΔX/ΔY."};top.Children.Add(separateNear);
+            separateTrash=new CheckBox {Content="Сепарация мусора < 1,0 мм",IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,8),ToolTip="Целые подконтуры с шириной и высотой менее 1 мм переносятся на непечатный слой. Для мелких деталей отключите. INFO и # не затрагиваются."};top.Children.Add(separateTrash);
+            optimized=new CheckBox {Content=new TextBlock {Text="Оптимизировать DXF",TextWrapping=TextWrapping.Wrap},IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,10)};top.Children.Add(optimized);
+            joinEnabled=new CheckBox {Content="Соединять концы в допуске, мм",IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,4)};top.Children.Add(joinEnabled);
+            joinTolerance=new TextBox {Text="0,02",Margin=new Thickness(0,0,0,8),ToolTip="Отдельный допуск соединения: 0,001–1 мм. Только однозначные концы одного слоя и оформления; каждый конец смещается не более половины допуска; микросегменты не добавляются."};top.Children.Add(joinTolerance);
+            routeEnabled=new CheckBox {Content="Порядок резки и холостые переходы",IsChecked=true,Foreground=Brushes.White,Margin=new Thickness(0,0,0,8),ToolTip="Внутренние контуры перед внешними, сокращение переходов внутри слоя. CAM может изменить порядок DXF."};top.Children.Add(routeEnabled);
+            try {
+                string settingsPath=Path.Combine(Home,"cutting-settings.json");
+                if(File.Exists(settingsPath)){
+                    var settings=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(settingsPath));
+                    int saved=Convert.ToInt32(settings["profile"]);if(saved>=0&&saved<3)cuttingProfile.SelectedIndex=saved;
+                    separateTrash.IsChecked=Convert.ToBoolean(settings["separate_trash"]);
+                    if(settings.ContainsKey("separate_near"))separateNear.IsChecked=Convert.ToBoolean(settings["separate_near"]);
+                    optimized.IsChecked=Convert.ToBoolean(settings["optimize"]);
+                    if(settings.ContainsKey("join_enabled"))joinEnabled.IsChecked=Convert.ToBoolean(settings["join_enabled"]);
+                    if(settings.ContainsKey("join_tolerance"))joinTolerance.Text=Convert.ToString(settings["join_tolerance"],CultureInfo.InvariantCulture);
+                    if(settings.ContainsKey("route_enabled"))routeEnabled.IsChecked=Convert.ToBoolean(settings["route_enabled"]);
+                }
+            }catch{}
             var row=ThreeColumns();top.Children.Add(row);
             export=CellButton(row,0,"Экспорт",()=>Run("export"));
             check=CellButton(row,1,"Тест",()=>Run("check"));preview=CellButton(row,2,"Оптимизация",()=>Run("optimize"));
             cancel=Button(top,"Отменить",()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"");});cancel.IsEnabled=false;
             clearMarks=Button(top,"Убрать метки",ClearMarks);
+            var repairRow=new Grid();repairRow.ColumnDefinitions.Add(new ColumnDefinition());repairRow.ColumnDefinitions.Add(new ColumnDefinition());top.Children.Add(repairRow);
+            repair=CellButton(repairRow,0,"Исправить выбранное…",()=>StartOnCorelThread(()=>RepairShort(true)));
+            repairAll=CellButton(repairRow,1,"Исправить все…",()=>StartOnCorelThread(()=>RepairShort(false)));
+            repair.ToolTip=repairAll.ToolTip="Предварительный расчёт исправления сегментов короче 0,01 мм с подтверждением.";
             status=new TextBlock {Text="Готово. Откройте чертёж в CorelDRAW.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,8)};top.Children.Add(status);
             summary=new TextBlock {Text="",TextWrapping=TextWrapping.Wrap};top.Children.Add(summary);
-            issueList=new ListBox {MaxHeight=145,Margin=new Thickness(0,6,0,0),Visibility=Visibility.Collapsed};top.Children.Add(issueList);
-            issueList.SelectionChanged+=(s,e)=>{try{FocusIssue();}catch(Exception ex){AddLog("Не удалось показать место: "+ex.Message);}};
-            log=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Background=new SolidColorBrush(Color.FromRgb(27,34,40)),Foreground=Brushes.White,Margin=new Thickness(0,12,0,0)};
-            Grid.SetRow(log,1);root.Children.Add(log);
+            var results=new Grid();Grid.SetRow(results,1);root.Children.Add(results);
+            issueRow=new RowDefinition {Height=new GridLength(0)};results.RowDefinitions.Add(issueRow);
+            results.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+            var journalRow=new RowDefinition {MinHeight=80};results.RowDefinitions.Add(journalRow);
+            issueList=new ListBox {Margin=new Thickness(0,6,0,0),Visibility=Visibility.Collapsed,Background=new SolidColorBrush(Color.FromRgb(27,34,40)),Foreground=Brushes.White,BorderBrush=Brushes.SlateGray,FontSize=13};results.Children.Add(issueList);
+            ScrollViewer.SetHorizontalScrollBarVisibility(issueList,ScrollBarVisibility.Disabled);
+            ScrollViewer.SetVerticalScrollBarVisibility(issueList,ScrollBarVisibility.Auto);
+            var issueStyle=new Style(typeof(ListBoxItem));
+            issueStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty,HorizontalAlignment.Stretch));
+            issueStyle.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(8)));
+            issueStyle.Setters.Add(new Setter(Control.MarginProperty,new Thickness(0,0,0,4)));
+            issueList.ItemContainerStyle=issueStyle;
+            results.SizeChanged+=(s,e)=>{
+                double room=Math.Max(0,results.ActualHeight-8),journalMin=Math.Min(80,room/3);
+                journalRow.MinHeight=journalMin;
+                issueRow.MinHeight=issueList.Visibility==Visibility.Visible?Math.Min(80,room-journalMin):0;
+                issueRow.MaxHeight=Math.Max(issueRow.MinHeight,room-journalMin);
+            };
+            issueList.SelectionChanged+=(s,e)=>{if(System.Windows.Input.Mouse.LeftButton!=System.Windows.Input.MouseButtonState.Pressed)TryFocusIssue();};
+            issueList.PreviewMouseLeftButtonUp+=(s,e)=>{
+                // A second click on the selected row does not raise SelectionChanged.
+                var item=ItemsControl.ContainerFromElement(issueList,e.OriginalSource as DependencyObject) as ListBoxItem;
+                if(item!=null&&item.IsSelected)TryFocusIssue();
+            };
+            issueSplitter=new GridSplitter {Height=8,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Center,ResizeDirection=GridResizeDirection.Rows,ResizeBehavior=GridResizeBehavior.PreviousAndNext,Background=Brushes.SlateGray,Visibility=Visibility.Collapsed,ToolTip="Потяните вверх или вниз, чтобы изменить высоту списка ошибок"};
+            issueSplitter.DragCompleted+=(s,e)=>{if(issueRow.ActualHeight>0)issueAreaHeight=issueRow.ActualHeight;};Grid.SetRow(issueSplitter,1);results.Children.Add(issueSplitter);
+            log=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Background=new SolidColorBrush(Color.FromRgb(27,34,40)),Foreground=Brushes.White,Margin=new Thickness(0,6,0,0)};
+            Grid.SetRow(log,2);results.Children.Add(log);
             var bottom=new StackPanel();root.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});Grid.SetRow(bottom,2);root.Children.Add(bottom);
             var journal=ThreeColumns();bottom.Children.Add(journal);
             CellButton(journal,0,"Открыть",()=>{Directory.CreateDirectory(job??Home);Process.Start("explorer.exe",job??Home);}).ToolTip="Открыть папку журнала";
@@ -76,6 +143,74 @@ namespace CorelDXFAlpha {
             updateTimer=new DispatcherTimer {Interval=TimeSpan.FromHours(6)};updateTimer.Tick+=(s,e)=>CheckUpdates(false);
             Loaded+=async(s,e)=>{updateTimer.Start();if(startedUpdateCheck)return;startedUpdateCheck=true;await Task.Delay(2500);if(IsLoaded)CheckUpdates(false);};
             Unloaded+=(s,e)=>updateTimer.Stop();
+        }
+        Window BuildHelpWindow() {
+            var window=new Window {Title="CorelDXF — справка по слоям",Width=800,Height=730,MinWidth=480,MinHeight=360,Topmost=true,
+                Background=new SolidColorBrush(Color.FromRgb(35,43,50)),Foreground=Brushes.White};
+            var layout=new DockPanel {Margin=new Thickness(20)};window.Content=layout;
+            var close=new Button {Content="Закрыть",Padding=new Thickness(20,6,20,6),HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+            close.Click+=(s,e)=>window.Close();DockPanel.SetDock(close,Dock.Bottom);layout.Children.Add(close);
+            var body=new StackPanel();layout.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
+            body.Children.Add(new TextBlock {Text="Памятка для дизайнера",FontSize=23,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,12)});
+            body.Children.Add(new TextBlock {Text="Непечатные и скрытые слои не попадают в DXF — даже если их объекты выделены.",TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.Bold,Foreground=Brushes.LightSkyBlue,Margin=new Thickness(0,0,0,14)});
+            var table=new Grid();table.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(140)});table.ColumnDefinitions.Add(new ColumnDefinition());body.Children.Add(table);
+            string[,] rows={
+                {"Слой","Назначение"},
+                {"INFO","Информационный текст и пояснения, без резки и гравировки."},
+                {"#","Артикулы, номера, разметка — всё, что гравируется на глубину 0,1 мм."},
+                {"CUT_OUT","Сквозной рез снаружи контура."},
+                {"CUT_IN","Сквозной рез внутри контура."},
+                {"CUT_ON","Рез по линии контура."},
+                {"D / D4","Отверстия. D4: диаметр отверстия 4 мм."},
+                {"B","Круглая фреза: паз под сгиб материала. Укажите нужный угол для расчёта диаметра фрезы по толщине материала."},
+                {"P / P_2.5","Выборка. P_2.5: глубина 2,5 мм."},
+                {"V / V_3","Гравировка. V_3: ширина 3 мм, не глубина."},
+                {"BACK_…","Обратная сторона. Например, BACK_CUT_OUT."}
+            };
+            for(int r=0;r<rows.GetLength(0);r++) {
+                table.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+                for(int c=0;c<2;c++) {
+                    var cell=new Border {Padding=new Thickness(8),BorderBrush=Brushes.SlateGray,BorderThickness=new Thickness(0,0,0,1)};
+                    cell.Child=new TextBlock {Text=rows[r,c],TextWrapping=TextWrapping.Wrap,FontWeight=r==0?FontWeights.Bold:FontWeights.Normal};
+                    Grid.SetRow(cell,r);Grid.SetColumn(cell,c);table.Children.Add(cell);
+                }
+            }
+            body.Children.Add(new TextBlock {Text="Цветовые слои для резки плёнки в DXF",FontSize=18,FontWeight=FontWeights.Bold,Margin=new Thickness(0,18,0,8)});
+            body.Children.Add(new TextBlock {Text=
+                "Правило для дизайнера: если в рисунке есть несколько цветов или используется цвет плёнки, контуры резки нужно распределить по слоям CUT_OUT_<индекс плёнки>. В имени указывается артикул выбранной плёнки.\n\n"+
+                "Пример KOF 011:\nCUT_OUT_8500-009\nCUT_OUT_8500-323\nCUT_OUT_8500-528\nCUT_OUT_8500-020\n\n"+
+                "Это пример из предоставленного чертежа. Для другой плёнки укажите её фактический артикул по каталогу.\n\n"+
+                "Каждой плёнке соответствует отдельный слой.",TextWrapping=TextWrapping.Wrap,LineHeight=22});
+            body.Children.Add(new TextBlock {Text="Имена слоёв — без пробелов, с разделителем «_»: CUT_OUT_8500-009. На картинке показаны исходные имена с пробелами.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,6)});
+            using(var exampleStream=typeof(AlphaPanel).Assembly.GetManifestResourceStream("FilmLayersExample")) {
+                if(exampleStream!=null) {
+                    var bitmap=new System.Windows.Media.Imaging.BitmapImage();
+                    bitmap.BeginInit();bitmap.CacheOption=System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    bitmap.StreamSource=exampleStream;bitmap.EndInit();bitmap.Freeze();
+                    body.Children.Add(new Image {Source=bitmap,Stretch=Stretch.Uniform,Margin=new Thickness(0,12,0,6),ToolTip="Пример KOF-011: четыре плёнки и отдельные слои INFO и D4"});
+                }
+            }
+            body.Children.Add(new TextBlock {Text="Правила экспорта",FontSize=18,FontWeight=FontWeights.Bold,Margin=new Thickness(0,18,0,8)});
+            body.Children.Add(new TextBlock {Text=
+                "• Текущая страница или выделенные объекты. Только видимые объекты на видимых печатных слоях. Тест и оптимизация используют тот же фильтр.\n"+
+                "• Служебные слои _DXF_CHECK_*, _DXF_DUPLICATES*, _DXF_NEAR_DUP__* и _DXF_TRASH__*, _DXF_UNSUPPORTED__* исключаются всегда.\n"+
+                "• Памятка описывает назначение слоёв. Инструменты и траектории автоматически не создаются.",TextWrapping=TextWrapping.Wrap,LineHeight=22});
+            return window;
+        }
+        void ShowHelp() {
+            if(helpWindow!=null){helpWindow.Activate();return;}
+            helpWindow=BuildHelpWindow();var owner=Window.GetWindow(this);
+            if(owner!=null)helpWindow.Owner=owner;
+            else {
+                // Corel hosts this WPF control in a native window. A WPF Owner
+                // alone is insufficient: bind the modal dialog to Corel's HWND.
+                IntPtr handle=Process.GetCurrentProcess().MainWindowHandle;
+                if(handle!=IntPtr.Zero)new System.Windows.Interop.WindowInteropHelper(helpWindow).Owner=handle;
+            }
+            bool hasOwner=new System.Windows.Interop.WindowInteropHelper(helpWindow).Owner!=IntPtr.Zero;
+            helpWindow.ShowInTaskbar=!hasOwner;
+            helpWindow.WindowStartupLocation=hasOwner?WindowStartupLocation.CenterOwner:WindowStartupLocation.CenterScreen;
+            try{helpWindow.ShowDialog();}finally{helpWindow=null;}
         }
         async Task RunUpdateWorker(string folder,bool stage) {
             int major=(int)app.VersionMajor;
@@ -125,6 +260,23 @@ namespace CorelDXFAlpha {
             button.Click+=(s,e)=>{try{action();}catch(Exception ex){Failure(ex);}};parent.Children.Add(button);return button;
         }
         void AddLog(string message){log.AppendText(message+Environment.NewLine);log.ScrollToEnd();if(job!=null)File.WriteAllText(Path.Combine(job,"panel-journal.txt"),log.Text);}
+        void TracePhase(string phase){
+            if(job==null)return;
+            File.AppendAllText(Path.Combine(job,"panel-trace.jsonl"),json.Serialize(new Dictionary<string,object>{{"utc",DateTime.UtcNow.ToString("o")},{"phase",phase},{"thread",Thread.CurrentThread.ManagedThreadId},{"ui",Dispatcher.CheckAccess()},{"context",SynchronizationContext.Current==null?"null":SynchronizationContext.Current.GetType().FullName}})+Environment.NewLine);
+        }
+        void VerifyCorelThread(string phase){TracePhase(phase);Dispatcher.VerifyAccess();}
+        static string ReadSharedText(string path){
+            using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+            using(var reader=new StreamReader(stream))return reader.ReadToEnd();
+        }
+        void StartOnCorelThread(Action action){
+            if(!Dispatcher.CheckAccess()){Dispatcher.BeginInvoke(new Action(()=>StartOnCorelThread(action)));return;}
+            // A native dock callback need not install WPF's synchronization
+            // context. Every continuation that accesses Corel must return here.
+            var previous=SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher));
+            try{action();}finally{SynchronizationContext.SetSynchronizationContext(previous);}
+        }
         void CopyLog() {
             string text="CorelDXF Beta "+Version+Environment.NewLine+status.Text+Environment.NewLine+summary.Text+Environment.NewLine+Environment.NewLine+log.Text;
             if(job!=null)foreach(string filename in new string[]{"error.txt","panel-error.txt"}) {
@@ -133,13 +285,63 @@ namespace CorelDXFAlpha {
             }
             Clipboard.SetText(text);AddLog("Журнал скопирован в буфер обмена.");
         }
-        void Busy(bool value){busy=value;export.IsEnabled=check.IsEnabled=preview.IsEnabled=selected.IsEnabled=optimized.IsEnabled=clearMarks.IsEnabled=!value;issueList.IsEnabled=!value;cancel.IsEnabled=value;}
+        void Busy(bool value){busy=value;export.IsEnabled=check.IsEnabled=preview.IsEnabled=selected.IsEnabled=optimized.IsEnabled=clearMarks.IsEnabled=cuttingProfile.IsEnabled=separateTrash.IsEnabled=separateNear.IsEnabled=repair.IsEnabled=repairAll.IsEnabled=joinEnabled.IsEnabled=routeEnabled.IsEnabled=joinTolerance.IsEnabled=!value;issueList.IsEnabled=!value;cancel.IsEnabled=value;}
         void Failure(Exception error) {
+            if(error is UserActionRequiredException) {
+                Busy(false);status.Text=error.Message;mail.IsEnabled=false;
+                if(job!=null)File.WriteAllText(Path.Combine(job,"panel-note.txt"),error.Message);
+                return;
+            }
             Busy(false);status.Text="Операция не завершена: "+error.Message;AddLog(error.ToString());mail.IsEnabled=true;
             if(job==null){job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);}
             File.WriteAllText(Path.Combine(job,"panel-error.txt"),error.ToString());
         }
-        bool IsTechnical(string layer){string n=layer.Trim().ToUpperInvariant();return n.StartsWith("_DXF_CHECK_")||n.StartsWith("_DXF_DUPLICATES");}
+        bool IsTechnical(string layer){string n=layer.Trim().ToUpperInvariant();return n.StartsWith("_DXF_CHECK_")||n.StartsWith("_DXF_DUPLICATES")||n.StartsWith("_DXF_TRASH__")||n.StartsWith("_DXF_NEAR_DUP__")||n.StartsWith("_DXF_UNSUPPORTED__");}
+        void SetIssueVisibility(bool visible) {
+            if(!visible&&issueRow.ActualHeight>0)issueAreaHeight=issueRow.ActualHeight;
+            issueRow.MinHeight=visible?Math.Min(80,issueRow.MaxHeight):0;
+            issueRow.Height=new GridLength(visible?Math.Max(80,issueAreaHeight):0);
+            issueList.Visibility=issueSplitter.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+        }
+        void AddIssueItem(int number,string kind,string layer,double x,double y) {
+            var card=new StackPanel();
+            card.Children.Add(new TextBlock {Text=number+". "+IssueName(kind),FontWeight=FontWeights.Bold,TextWrapping=TextWrapping.Wrap});
+            card.Children.Add(new TextBlock {Text="Слой: "+layer,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,2)});
+            card.Children.Add(new TextBlock {Text="X="+x.ToString("0.###")+" мм   Y="+y.ToString("0.###")+" мм",TextWrapping=TextWrapping.Wrap});
+            card.ToolTip="Нажмите, чтобы приблизить место ошибки в CorelDRAW";issueList.Items.Add(card);
+        }
+        bool IncludeLayer(dynamic layer){return (bool)layer.Visible&&(bool)layer.Printable&&!IsTechnical((string)layer.Name);}
+        void DescribeFilteredShape(dynamic shape,SortedDictionary<string,string> layers,ref int hidden,ref int technical) {
+            dynamic layer=shape.Layer;string name=(string)layer.Name;
+            if(IsTechnical(name)){technical++;return;}
+            if(!(bool)layer.Visible){layers[name]="слой скрыт";return;}
+            if(!(bool)layer.Printable){layers[name]="выключена печать";return;}
+            if(!(bool)shape.Visible){hidden++;return;}
+            if((int)shape.Type==7)foreach(dynamic child in shape.Shapes)DescribeFilteredShape(child,layers,ref hidden,ref technical);
+        }
+        string EmptyCaptureMessage(List<object> roots) {
+            if(roots.Count==0)return "На текущей странице нет объектов для обработки. Откройте нужную страницу и повторите операцию.";
+            var layers=new SortedDictionary<string,string>();int hidden=0,technical=0;
+            foreach(dynamic shape in roots)DescribeFilteredShape(shape,layers,ref hidden,ref technical);
+            var lines=new List<string>{"Нет доступных контуров для обработки."};
+            bool printing=false,visibility=false;int shown=0;
+            foreach(var item in layers) {
+                if(shown++<6)lines.Add("Слой «"+item.Key+"»: "+item.Value+".");
+                printing|=item.Value=="выключена печать";visibility|=item.Value=="слой скрыт";
+            }
+            if(layers.Count>6)lines.Add("Также пропущено слоёв: "+(layers.Count-6)+".");
+            if(printing)lines.Add("В панели «Объекты» включите значок принтера у нужного режущего слоя и повторите операцию. INFO можно оставить непечатным.");
+            if(visibility)lines.Add("В панели «Объекты» покажите нужный слой и повторите операцию.");
+            if(hidden>0)lines.Add("Скрытых объектов: "+hidden+". Покажите нужные объекты и повторите операцию.");
+            if(technical>0)lines.Add("Служебные слои _DXF_* пропускаются. Выберите исходные объекты на рабочих слоях.");
+            if(excludedObjects.Count>0) {
+                var reasons=new SortedSet<string>();foreach(Dictionary<string,object> item in excludedObjects)reasons.Add((string)item["reason"]);
+                foreach(string reason in reasons)lines.Add("Пропущено: "+reason+".");
+                lines.Add("Для DXF нужны векторные контуры или текст. Если нужны контуры картинки, сначала подготовьте их вручную.");
+            }
+            if(layers.Count==0&&hidden==0&&technical==0&&excludedObjects.Count==0)lines.Add("В доступных объектах нет векторной геометрии. Проверьте выбранные объекты и их содержимое.");
+            return String.Join(Environment.NewLine,lines.ToArray());
+        }
         double Number(dynamic value){double d=Convert.ToDouble(value,CultureInfo.InvariantCulture);if(double.IsNaN(d)||double.IsInfinity(d))throw new InvalidDataException("Некорректные координаты контура.");return d;}
         List<object> Decode(dynamic part,double scale) {
             var result=new List<object>();
@@ -162,68 +364,338 @@ namespace CorelDXFAlpha {
             dynamic copy=color.GetCopy();copy.ConvertToRGB();return new int[]{(int)copy.RGBRed,(int)copy.RGBGreen,(int)copy.RGBBlue};
         }
         async Task ReadShape(dynamic shape,string layer,int[] rgb,double scale,bool overrideColor,int[] textColor=null) {
+            int start=contours.Count;
+            try{
+                if(!(bool)shape.Visible||!IncludeLayer(shape.Layer))return;
+                string reason=ExclusionReason(shape);if(reason!=null){if((int)shape.Type==5)skippedBitmaps++;RecordExclusion(shape,reason);return;}
+                await ReadSupportedShape(shape,layer,rgb,scale,overrideColor,textColor);
+            }catch(OperationCanceledException){throw;}
+            catch(Exception error){
+                if(!(error is COMException)&&!(error is InvalidDataException)&&!(error is ArgumentException))throw;
+                contours.RemoveRange(start,contours.Count-start);RecordExclusion(shape,"Не удалось получить полную геометрию: "+error.Message);
+            }
+        }
+        async Task ReadSupportedShape(dynamic shape,string layer,int[] rgb,double scale,bool overrideColor,int[] textColor=null) {
             if(cancelled)throw new OperationCanceledException("Чтение отменено.");
             if(!(bool)shape.Visible)return;
             int type=(int)shape.Type;
             if(type==9)return;
-            if(type==7){foreach(dynamic child in shape.Shapes)await ReadShape(child,layer,rgb,scale,overrideColor,textColor);return;}
+            if(type==7){foreach(dynamic child in shape.Shapes)await ReadShape(child,(string)child.Layer.Name,Rgb(child.Layer.Color),scale,(bool)child.Layer.OverrideColor,textColor);return;}
             if(type==5) {
                 skippedBitmaps++;return;
             }
-            if(type!=1&&type!=2&&type!=3&&type!=6)throw new InvalidDataException("Неподдерживаемый тип "+type+". Слой: "+layer);
-            if(shape.PowerClip!=null)throw new InvalidDataException("Объекты PowerClip пока не поддерживаются. Слой: "+layer);
+            if(type==23){
+                if(scratch==null)throw new InvalidDataException("Нет рабочей копии символа.");
+                dynamic parts=shape.Symbol.RevertToShapes();convertedShapes++;
+                foreach(dynamic child in parts)await ReadShape(child,layer,rgb,scale,overrideColor,textColor);return;
+            }
+            if(type==10||type==11||type==13||type==14||type==15||type==16||type==18||type==22){
+                if(scratch==null)throw new InvalidDataException("Нет рабочей копии эффекта.");
+                shape.ConvertToCurves();if((int)shape.Type==type)shape.Separate();
+                if((int)shape.Type==type)throw new InvalidDataException("Эффект не преобразован в поддерживаемые кривые.");
+                convertedShapes++;await ReadShape(shape,layer,rgb,scale,overrideColor,textColor);return;
+            }
             if(type==6){
-                // The entire working document is already an in-memory duplicate.
                 int[] glyphColor=(int)shape.Fill.Type==1?Rgb(shape.Fill.UniformColor):rgb;
+                if(scratch==null)throw new InvalidDataException("Для точных контуров текста сохраните CDR и повторите операцию. Слой: "+layer);
                 shape.ConvertToCurves();textCount++;await ReadShape(shape,layer,rgb,scale,overrideColor,glyphColor);return;
             }
             int[] stroke=textColor??((int)shape.Outline.Type!=0?Rgb(shape.Outline.Color):rgb);
             int id=(int)shape.StaticID;
-            foreach(dynamic part in shape.DisplayCurve.SubPaths){
+            dynamic curve=null;
+            try{curve=shape.DisplayCurve;}catch(COMException){if(scratch==null)throw;}
+            if(curve==null||(int)curve.SubPaths.Count==0){
+                if(scratch==null)throw new InvalidDataException("Пустая геометрия объекта.");
+                shape.ConvertToCurves();curve=shape.DisplayCurve;
+                if(curve==null||(int)curve.SubPaths.Count==0)throw new InvalidDataException("Преобразование не вернуло контуров.");
+                convertedShapes++;
+            }
+            if(type==6&&(curve==null||(int)curve.SubPaths.Count==0))throw new InvalidDataException("CorelDRAW не вернул контуры текста. Слой: "+layer);
+            foreach(dynamic part in curve.SubPaths){
                 int count=(int)part.Segments.Count;if(count==0)continue;
                 bool closed=(bool)part.Closed;
                 var segments=Decode(part,scale);
-                contours.Add(new Dictionary<string,object>{{"id",id},{"layer",layer},{"rgb",stroke},{"layer_rgb",rgb},{"layer_override_color",overrideColor},{"closed",closed},{"segments",segments}});
+                contours.Add(new Dictionary<string,object>{{"id",id},{"layer",layer},{"rgb",stroke},{"layer_rgb",rgb},{"layer_override_color",overrideColor},{"closed",closed},{"join_style",stroke[0]+","+stroke[1]+","+stroke[2]+"/"+Convert.ToString(shape.Outline.Width,CultureInfo.InvariantCulture)},{"repairable",type==3&&!(bool)shape.Locked&&(bool)shape.Layer.Editable},{"segments",segments}});
             }
             readShapes++;
-            if(readShapes%30==0){status.Text="Чтение объектов: "+readShapes;await Dispatcher.Yield(DispatcherPriority.Background);if(cancelled)throw new OperationCanceledException("Чтение отменено.");}
+            if(!captureFromDisk&&readShapes%30==0){status.Text="Чтение объектов: "+readShapes;await Dispatcher.Yield(DispatcherPriority.Background);if(cancelled)throw new OperationCanceledException("Чтение отменено.");}
         }
         void SelectedShapes(dynamic shape,HashSet<int> ids,List<object> output) {
             if(ids.Contains((int)shape.StaticID)){output.Add(shape);return;}
             if((int)shape.Type==7)foreach(dynamic child in shape.Shapes)SelectedShapes(child,ids,output);
         }
+        bool UnsupportedType(int type){return type!=1&&type!=2&&type!=3&&type!=5&&type!=6&&type!=7&&type!=9;}
+        void FindUnsupported(dynamic shape,List<object> found){
+            if(!(bool)shape.Visible)return;
+            dynamic layer=shape.Layer;string name=((string)layer.Name).Trim();
+            if(!IncludeLayer(layer)||String.Equals(name,"INFO",StringComparison.OrdinalIgnoreCase)||name=="#")return;
+            if((int)shape.Type==7){foreach(dynamic child in shape.Shapes)FindUnsupported(child,found);return;}
+            if(UnsupportedType((int)shape.Type))found.Add(shape);
+        }
+        void DrawUnsupportedMarker(dynamic target,Dictionary<string,object> record,int number,double scale){
+            // Layer override highlights the original object without changing its own style.
+            target.Color.RGBAssign(255,0,180);target.OverrideColor=true;
+            double x=Number(record["left"]),y=Number(record["bottom"]),w=Number(record["width"]),h=Number(record["height"]);
+            double cx=x+w/2,cy=y+h/2,r=2/scale,lx=cx+7/scale,ly=cy+7/scale;
+            dynamic circle=target.CreateEllipse2(cx,cy,r,r);
+            circle.Name="DXF_UNSUPPORTED_MARKER_V2";circle.Fill.ApplyNoFill();circle.Outline.Width=.2/scale;circle.Outline.Color.RGBAssign(255,0,180);
+            dynamic leader=target.CreateLineSegment(lx,ly,cx,cy);
+            leader.Name="DXF_UNSUPPORTED_MARKER_V2";leader.Outline.Width=.2/scale;leader.Outline.Color.RGBAssign(255,0,180);
+            dynamic arrow1=target.CreateLineSegment(cx,cy,cx+1.5/scale,cy+.4/scale);
+            arrow1.Name="DXF_UNSUPPORTED_MARKER_V2";arrow1.Outline.Width=.2/scale;arrow1.Outline.Color.RGBAssign(255,0,180);
+            dynamic arrow2=target.CreateLineSegment(cx,cy,cx+.4/scale,cy+1.5/scale);
+            arrow2.Name="DXF_UNSUPPORTED_MARKER_V2";arrow2.Outline.Width=.2/scale;arrow2.Outline.Color.RGBAssign(255,0,180);
+            try{
+                dynamic label=target.CreateArtisticText(lx,ly,number.ToString(),0,0,"Arial",9.0f);
+                label.Name="DXF_UNSUPPORTED_MARKER_V2";TracePhase("marks.label.fill");label.Fill.ApplyUniformFill(app.CreateRGBColor(255,0,180));
+            }catch(COMException error){AddLog("Номер указателя недоступен: "+error.Message+". Указатель сохранён.");}
+        }
+        void RefreshUnsupportedMarkers(dynamic doc,double scale){
+            var targets=new List<object>();
+            foreach(dynamic layer in doc.ActivePage.Layers)if(((string)layer.Name).StartsWith("_DXF_UNSUPPORTED__")){
+                foreach(dynamic shape in layer.Shapes)if((string)shape.Name=="DXF_UNSUPPORTED_MARKER_V1"){targets.Add(layer);break;}
+            }
+            if(targets.Count==0)return;
+            bool events=(bool)app.EventsEnabled,changed=false,begun=false;app.EventsEnabled=false;
+            try{
+                doc.BeginCommandGroup("Обновить указатели неподдерживаемых объектов CorelDXF");begun=true;int number=0;
+                foreach(dynamic layer in targets){
+                    var markers=new List<object>();var records=new List<Dictionary<string,object>>();
+                    foreach(dynamic shape in layer.Shapes){
+                        if((string)shape.Name=="DXF_UNSUPPORTED_MARKER_V1")markers.Add(shape);
+                        else if(UnsupportedType((int)shape.Type))records.Add(new Dictionary<string,object>{{"id",(int)shape.StaticID},{"type",(int)shape.Type},{"left",Number(shape.LeftX)},{"bottom",Number(shape.BottomY)},{"width",Number(shape.SizeWidth)},{"height",Number(shape.SizeHeight)}});
+                    }
+                    if(records.Count==0)continue;
+                    foreach(dynamic marker in markers){marker.Delete();changed=true;}
+                    foreach(var record in records){changed=true;DrawUnsupportedMarker(layer,record,++number,scale);}
+                }
+                doc.EndCommandGroup();begun=false;
+            }catch{if(begun)doc.EndCommandGroup();if(changed)doc.Undo();throw;}
+            finally{app.EventsEnabled=events;}
+        }
+        List<Dictionary<string,object>> MoveUnsupported(dynamic doc,List<object> shapes,double scale){
+            var records=new List<Dictionary<string,object>>();
+            if(shapes.Count==0)return records;
+            foreach(dynamic shape in shapes){
+                if((bool)shape.Locked||!(bool)shape.Layer.Editable)throw new InvalidOperationException("Неподдерживаемый объект или его слой заблокирован. Разблокируйте его для переноса на технический слой.");
+                records.Add(new Dictionary<string,object>{{"id",(int)shape.StaticID},{"type",(int)shape.Type},{"layer",(string)shape.Layer.Name},{"left",Number(shape.LeftX)},{"bottom",Number(shape.BottomY)},{"width",Number(shape.SizeWidth)},{"height",Number(shape.SizeHeight)}});
+            }
+            bool events=(bool)app.EventsEnabled,changed=false,ended=false,begun=false;
+            app.EventsEnabled=false;
+            try{
+                doc.BeginCommandGroup("Изолировать неподдерживаемые объекты CorelDXF");begun=true;
+                for(int i=0;i<shapes.Count;i++){
+                    dynamic shape=shapes[i];var record=records[i];
+                    string name="_DXF_UNSUPPORTED__"+record["layer"]+"__ID"+record["id"]+"__"+Guid.NewGuid().ToString("N").Substring(0,8);
+                    dynamic target=doc.ActivePage.CreateLayer(name);changed=true;target.Printable=false;
+                    shape.MoveToLayer(target);
+                    if(Math.Abs(Number(shape.LeftX)-Number(record["left"]))*scale>0.000001||Math.Abs(Number(shape.BottomY)-Number(record["bottom"]))*scale>0.000001||Math.Abs(Number(shape.SizeWidth)-Number(record["width"]))*scale>0.000001||Math.Abs(Number(shape.SizeHeight)-Number(record["height"]))*scale>0.000001)
+                        throw new InvalidDataException("При переносе изменилось положение объекта. Перенос отменён.");
+                    DrawUnsupportedMarker(target,record,i+1,scale);
+                    record["technical_layer"]=name;record["point"]=new double[]{(Number(record["left"])+Number(record["width"])/2)*scale,(Number(record["bottom"])+Number(record["height"])/2)*scale};
+                }
+                doc.EndCommandGroup();ended=true;
+            }catch{
+                if(begun&&!ended)doc.EndCommandGroup();
+                if(changed)doc.Undo();throw;
+            }finally{app.EventsEnabled=events;}
+            return records;
+        }
+        void RestoreSourceSelection(dynamic doc,HashSet<int> ids){
+            var refs=new Dictionary<int,object>();FindShapes(doc.ActivePage.Shapes,refs);
+            dynamic range=app.CreateShapeRange();int count=0;
+            foreach(int id in ids)if(refs.ContainsKey(id)){
+                dynamic shape=refs[id];
+                if(IncludeLayer(shape.Layer)){range.Add(shape);count++;}
+            }
+            doc.ClearSelection();if(count>0)range.CreateSelection();
+        }
+        bool KnownCustom(dynamic shape){
+            try {dynamic spline=shape.BSpline;if(spline!=null&&(int)spline.ControlPoints.Count>0)return true;}catch{}
+            try {string id=((string)shape.Custom.TypeID).Replace("-","").Replace(" ","").ToLowerInvariant();return id.Contains("bspline");}catch{return false;}
+        }
+        string ExclusionReason(dynamic shape){
+            int type=(int)shape.Type;
+            if(type==5)return "Растровое изображение";
+            if(type==9)return "Направляющая";
+            if(type==12)return "OLE-объект";
+            if(shape.PowerClip!=null)return "PowerClip целиком, включая содержимое";
+            if(type==21&&!KnownCustom(shape))return "Неизвестный пользовательский объект";
+            if(type==0||type==8||type==17||type==20||type==24||type==25||type==27)return "Тип без поддерживаемой режущей геометрии: "+type;
+            return null;
+        }
+        void RecordExclusion(dynamic shape,string reason){
+            int id=0,type=0;string layer="?";try{id=(int)shape.StaticID;type=(int)shape.Type;layer=(string)shape.Layer.Name;}catch{}
+            string custom="";if(type==21)try{custom=(string)shape.Custom.TypeID;}catch(Exception error){custom=error.GetType().Name+": "+error.Message;}
+            excludedObjects.Add(new Dictionary<string,object>{{"id",id},{"type",type},{"layer",layer},{"reason",reason},{"custom_type",custom}});
+        }
+        bool NeedsTextCopy(dynamic shape){
+            try{
+                if(!(bool)shape.Visible||!IncludeLayer(shape.Layer)||ExclusionReason(shape)!=null)return false;
+                int type=(int)shape.Type;
+                if(type==7){foreach(dynamic child in shape.Shapes)if(NeedsTextCopy(child))return true;return false;}
+                if(type==1||type==2||type==3)return false;
+                if(type==6||type==23||type==10||type==11||type==13||type==14||type==15||type==16||type==18||type==22)return true;
+                // Read the exact display curve first; conversion is a fallback.
+                try{dynamic curve=shape.DisplayCurve;return curve==null||(int)curve.SubPaths.Count==0;}catch(COMException){return true;}
+            }catch(COMException){return false;}
+        }
+        double JoinTolerance(){
+            double value;if(!Double.TryParse(joinTolerance.Text.Replace(',','.'),NumberStyles.Float,CultureInfo.InvariantCulture,out value)||Double.IsNaN(value)||Double.IsInfinity(value)||value<.001||value>1)
+                throw new InvalidDataException("Допуск соединения: от 0,001 до 1 мм.");
+            return value;
+        }
         async Task<Dictionary<string,object>> Capture(string mode) {
+            VerifyCorelThread("capture.begin");
             if(app==null)throw new InvalidOperationException("Нет подключения к окну CorelDRAW.");
             if((int)app.Documents.Count==0)throw new InvalidOperationException("Откройте чертёж CorelDRAW.");
+            double joinBudget=JoinTolerance();
+            Directory.CreateDirectory(Home);
+            File.WriteAllText(Path.Combine(Home,"cutting-settings.json"),json.Serialize(new Dictionary<string,object>{{"profile",cuttingProfile.SelectedIndex},{"join_enabled",joinEnabled.IsChecked==true},{"join_tolerance",joinBudget},{"route_enabled",routeEnabled.IsChecked==true},{"film_layers",false},{"separate_trash",separateTrash.IsChecked==true},{"separate_near",separateNear.IsChecked==true},{"optimize",optimized.IsChecked==true}}));
             dynamic doc=app.ActiveDocument;int page=(int)doc.ActivePage.Index;
             string source=(string)doc.FullFileName;
             if(mode=="export"&&String.IsNullOrWhiteSpace(source))throw new InvalidOperationException("Сначала сохраните CDR, чтобы выбрать папку DXF.");
-            foreach(dynamic master in doc.MasterPage.Layers)foreach(dynamic shape in master.Shapes)if((int)shape.Type!=9)throw new InvalidDataException("Объекты мастер-страницы пока не поддерживаются.");
-            double scale=Number(app.ConvertUnits(1,doc.Unit,3));serial=textCount=readShapes=skippedBitmaps=0;contours=new List<object>();scratch=null;
+            foreach(dynamic master in doc.MasterPage.Layers){if(!IncludeLayer(master))continue;foreach(dynamic shape in master.Shapes)if((bool)shape.Visible&&(int)shape.Type!=9)throw new InvalidDataException("Объекты мастер-страницы пока не поддерживаются.");}
+            double scale=Number(app.ConvertUnits(1,doc.Unit,3));serial=textCount=readShapes=skippedBitmaps=convertedShapes=0;excludedObjects=new List<object>();contours=new List<object>();scratch=null;captureFromDisk=false;
             checkedDocument=doc;checkedPage=page;checkedScale=scale;
+            TraceCaptureState(doc,page,"begin");
             var selectedIds=new HashSet<int>();
             if(selected.IsChecked==true)foreach(dynamic shape in app.ActiveSelectionRange)selectedIds.Add((int)shape.StaticID);
-            if(selected.IsChecked==true&&selectedIds.Count==0)throw new InvalidOperationException("Сначала выделите объекты в CorelDRAW.");
+            if(selected.IsChecked==true&&selectedIds.Count==0)throw new UserActionRequiredException("Ничего не выделено.\nВыделите нужные объекты или снимите флажок «Только выделенные объекты», чтобы обработать всю страницу.");
+            bool needsCopy=false;
+            var sourceRoots=new List<object>();
+            foreach(dynamic shape in doc.ActivePage.Shapes){
+                if(selected.IsChecked==true)SelectedShapes(shape,selectedIds,sourceRoots);else sourceRoots.Add(shape);
+            }
+            foreach(dynamic shape in sourceRoots)if(NeedsTextCopy(shape)){needsCopy=true;break;}
+            TracePhase(needsCopy?"capture.plan.text_copy":"capture.plan.readonly");
+            bool previousEvents=(bool)app.EventsEnabled;bool copiedCapture=false;app.EventsEnabled=false;
             try {
-                scratch=doc.Duplicate();scratch.Pages[page].Activate();
-                // Corel Duplicate() can reset units to inches. Read coordinates
-                // using the duplicate's actual unit; markers use the source unit.
-                double captureScale=Number(app.ConvertUnits(1,scratch.Unit,3));
+                if(needsCopy){
+                TracePhase("capture.duplicate.begin");
+                try{
+                    scratch=doc.Duplicate();
+                    TracePhase("capture.duplicate.activate");
+                    scratch.Pages[page].Activate();
+                    TracePhase("capture.duplicate.ready");
+                } catch(COMException error){
+                    TracePhase("capture.duplicate.failed");
+                    CloseCaptureCopy(doc);
+                    AddLog("CorelDRAW не смог дублировать документ (0x"+error.ErrorCode.ToString("X8")+").");
+                    if(!(bool)doc.Dirty&&!String.IsNullOrWhiteSpace(source)&&File.Exists(source)){
+                        string diskCopy=Path.Combine(job??Home,"capture-"+Guid.NewGuid().ToString("N")+".cdr");
+                        try{
+                            File.Copy(source,diskCopy);
+                            TracePhase("capture.disk.open");
+                            scratch=app.OpenDocument(diskCopy,0);
+                            captureFromDisk=true;
+                            scratch.Pages[page].Activate();
+                            ValidateCopyIds(doc.Pages[page].Shapes,scratch.ActivePage.Shapes);
+                            TracePhase("capture.disk.ready");
+                        }catch(Exception diskError){
+                            if(!(diskError is COMException)&&!(diskError is IOException)&&!(diskError is InvalidDataException)&&!(diskError is ArgumentException))throw;
+                            CloseCaptureCopy(doc);captureFromDisk=false;
+                            AddLog("Не удалось открыть безопасную копию: "+diskError.Message);
+                        }
+                    }
+                }
+                }
+                if(needsCopy&&scratch==null)throw new InvalidDataException("CorelDRAW не создал рабочую копию для преобразования объектов. Сохраните CDR и повторите операцию. Неполный результат не экспортируется.");
+                dynamic captureDocument=scratch??doc;
+                if(scratch==null){
+                    TracePhase("capture.source.readonly");
+                    if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=page)
+                        throw new InvalidOperationException("Активная страница изменилась при создании копии. Вернитесь на исходную страницу и повторите операцию.");
+                }
+                double captureScale=Number(app.ConvertUnits(1,captureDocument.Unit,3));
+                infoOmitted=false;
                 var sources=new List<object>();
-                foreach(dynamic shape in scratch.ActivePage.Shapes) {
+                foreach(dynamic shape in captureDocument.ActivePage.Shapes) {
                     if(selected.IsChecked==true)SelectedShapes(shape,selectedIds,sources);else sources.Add(shape);
                 }
                 foreach(dynamic shape in sources){
                     dynamic layer=shape.Layer;string name=(string)layer.Name;
-                    if(!(bool)layer.Visible||IsTechnical(name))continue;
+                    if(!IncludeLayer(layer))continue;
                     int[] rgb=Rgb(layer.Color);
-                    await ReadShape(shape,name,rgb,captureScale,(bool)layer.OverrideColor);
+                    if(infoOmitted&&String.Equals(name.Trim(),"INFO",StringComparison.OrdinalIgnoreCase))continue;
+                    try{await ReadShape(shape,name,rgb,captureScale,(bool)layer.OverrideColor);}
+                    catch(Exception readError){
+                        if(scratch!=null||!String.Equals(name.Trim(),"INFO",StringComparison.OrdinalIgnoreCase)||(!(readError is COMException)&&!(readError is InvalidDataException)&&!(readError is ArgumentException)))throw;
+                        TracePhase("capture.info.read.failed");
+                        infoOmitted=true;
+                        contours.RemoveAll(c=>String.Equals(((string)((Dictionary<string,object>)c)["layer"]).Trim(),"INFO",StringComparison.OrdinalIgnoreCase));
+                        AddLog("CorelDRAW не прочитал INFO: "+readError.Message);
+                    }
                 }
-            } finally {if(scratch!=null){scratch.Dirty=false;scratch.Close();scratch=null;doc.Activate();}}
-            if((int)doc.ActivePage.Index!=page)throw new InvalidOperationException("Страница изменилась во время чтения. Повторите операцию.");
+            } finally {
+                copiedCapture=scratch!=null;
+                try{CloseCaptureCopy(doc);}
+                finally{app.EventsEnabled=previousEvents;}
+            }
+            if(copiedCapture)await RestoreCaptureSource(doc,page);
+            TraceCaptureState(doc,page,"after_read");
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=page)throw new InvalidOperationException("Документ или страница изменились во время чтения. Повторите операцию.");
+            if(infoOmitted){
+                AddLog("Слой INFO пропущен: CorelDRAW не смог подготовить временную копию. Режущие слои прочитаны полностью.");
+                if(mode=="export"&&!acceptInfoOmission){
+                    if(MessageBox.Show("CorelDRAW не смог подготовить временную копию. Слой INFO (подписи и изображения) не войдёт в DXF. Продолжить экспорт режущих слоёв без INFO?","CorelDXF Beta",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
+                        throw new OperationCanceledException("Экспорт отменён. DXF не изменён.");
+                    acceptInfoOmission=true;
+                }
+            }
+            File.WriteAllText(Path.Combine(job,"excluded-objects.json"),json.Serialize(excludedObjects));
+            foreach(Dictionary<string,object> item in excludedObjects)AddLog("Исключён ID "+item["id"]+" · "+item["layer"]+": "+item["reason"]);
             if(skippedBitmaps>0)AddLog("Пропущено растровых изображений: "+skippedBitmaps+". Картинки не включаются в DXF; векторы и текст обрабатываются.");
-            if(contours.Count==0)throw new InvalidOperationException("Нет видимых векторных контуров для обработки. Картинки не экспортируются в DXF.");
-            return new Dictionary<string,object>{{"schema",1},{"product","CorelDXFAlpha"},{"channel","beta"},{"version",Version},{"units","mm"},{"mode",mode},{"source",source},{"page",page},{"scope",selected.IsChecked==true?"selection":"page"},{"optimize",optimized.IsChecked==true},{"host_pid",Process.GetCurrentProcess().Id},{"corel_version",(string)app.Version},{"text_objects_outlined",textCount},{"target",String.IsNullOrEmpty(source)?"":Path.Combine(Path.GetDirectoryName(source),Path.GetFileNameWithoutExtension(source)+".dxf")},{"contours",contours}};
+            if(contours.Count==0)throw new UserActionRequiredException(EmptyCaptureMessage(sourceRoots));
+            return new Dictionary<string,object>{{"schema",1},{"product","CorelDXFAlpha"},{"channel","beta"},{"version",Version},{"units","mm"},{"mode",mode},{"source",source},{"page",page},{"scope",selected.IsChecked==true?"selection":"page"},{"cutting_profile",new string[]{"plotter","laser","milling"}[cuttingProfile.SelectedIndex]},{"film_layers",false},{"separate_trash",separateTrash.IsChecked==true},{"separate_near_duplicates",separateNear.IsChecked==true},{"prepare_cutting",true},{"require_export_review",true},{"join_enabled",joinEnabled.IsChecked==true},{"join_tolerance_mm",joinBudget},{"route_enabled",routeEnabled.IsChecked==true},{"excluded_objects",excludedObjects},{"converted_objects",convertedShapes},{"optimize",optimized.IsChecked==true},{"host_pid",Process.GetCurrentProcess().Id},{"corel_version",(string)app.Version},{"text_objects_outlined",textCount},{"target",String.IsNullOrEmpty(source)?"":Path.Combine(Path.GetDirectoryName(source),Path.GetFileNameWithoutExtension(source)+".dxf")},{"contours",contours}};
+        }
+        void ValidateCopyIds(dynamic original,dynamic copy){
+            if((int)original.Count!=(int)copy.Count)throw new InvalidDataException("В копии изменилось число объектов.");
+            for(int i=1;i<=(int)original.Count;i++){
+                dynamic a=original[i],b=copy[i];
+                if((int)a.StaticID!=(int)b.StaticID||(int)a.Type!=(int)b.Type)throw new InvalidDataException("В копии изменились идентификаторы объектов.");
+                if((int)a.Type==7)ValidateCopyIds(a.Shapes,b.Shapes);
+            }
+        }
+        static bool SameDocument(object left,object right) {
+            if(Object.ReferenceEquals(left,right))return true;
+            if(left==null||right==null||!Marshal.IsComObject(left)||!Marshal.IsComObject(right))return false;
+            IntPtr a=IntPtr.Zero,b=IntPtr.Zero;
+            try{a=Marshal.GetIUnknownForObject(left);b=Marshal.GetIUnknownForObject(right);return a==b;}
+            finally{if(a!=IntPtr.Zero)Marshal.Release(a);if(b!=IntPtr.Zero)Marshal.Release(b);}
+        }
+        void TraceCaptureState(dynamic doc,int page,string stage) {
+            if(job==null)return;
+            var state=new Dictionary<string,object>{{"stage",stage},{"expected_page",page}};
+            try{
+                dynamic active=app.ActiveDocument;
+                state["source"]=(string)doc.FullFileName;state["source_page"]=(int)doc.ActivePage.Index;
+                state["active_source"]=(string)active.FullFileName;state["active_page"]=(int)active.ActivePage.Index;
+                state["same_document"]=SameDocument((object)active,(object)doc);
+            }catch(Exception error){state["error"]=error.Message;}
+            File.AppendAllText(Path.Combine(job,"capture-state.jsonl"),json.Serialize(state)+Environment.NewLine);
+        }
+        async Task RestoreCaptureSource(dynamic doc,int page) {
+            for(int attempt=0;attempt<3;attempt++) {
+                doc.Activate();doc.Pages[page].Activate();
+                // Corel completes native window activation after the COM call.
+                // Yield before validating; never substitute another document.
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if(SameDocument((object)app.ActiveDocument,(object)doc)&&(int)doc.ActivePage.Index==page) {
+                    TraceCaptureState(doc,page,"restored");return;
+                }
+                await Task.Delay(30);
+            }
+            TraceCaptureState(doc,page,"restore_failed");
+            throw new InvalidOperationException("CorelDRAW не вернул исходный документ и страницу после закрытия рабочей копии. DXF не изменён; подробности в capture-state.jsonl.");
+        }
+        void CloseCaptureCopy(dynamic doc) {
+            if(scratch==null)return;
+            VerifyCorelThread("capture.duplicate.close");
+            scratch.Dirty=false;
+            if(captureFromDisk)doc.Activate();
+            scratch.Close();scratch=null;
+            if(!captureFromDisk)doc.Activate();TracePhase("capture.duplicate.closed");
         }
         Process StartWorker(bool send) {
             if(!File.Exists(Worker))throw new FileNotFoundException("Не найден обработчик Alpha. Повторите установку.",Worker);
@@ -246,8 +718,8 @@ namespace CorelDXFAlpha {
             bool changed=false;doc.BeginCommandGroup("Убрать метки CorelDXF Beta");
             try{foreach(dynamic layer in layers){layer.Editable=true;layer.Delete();changed=true;}doc.EndCommandGroup();}
             catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
-            issueList.Items.Clear();issueMarkers.Clear();issueList.Visibility=Visibility.Collapsed;
-            status.Text="Метки убраны. Дубли на технических слоях сохранены.";AddLog("Удалены только служебные метки текущей страницы. Ctrl+Z возвращает метки.");
+            issueList.Items.Clear();issueMarkers.Clear();shownIssues.Clear();SetIssueVisibility(false);
+            status.Text="Метки убраны. Дубли и мелкие подконтуры на технических слоях сохранены.";AddLog("Удалены только служебные метки текущей страницы. Ctrl+Z возвращает метки.");
         }
         void FindShapes(dynamic shapes,Dictionary<int,object> refs) {
             foreach(dynamic shape in shapes){refs[(int)shape.StaticID]=shape;if((int)shape.Type==7)FindShapes(shape.Shapes,refs);}
@@ -261,10 +733,11 @@ namespace CorelDXFAlpha {
             }
             return true;
         }
-        int Quarantine(Dictionary<string,object> result,Dictionary<string,object> packet) {
-            var plan=(Dictionary<string,object>)result["quarantine_plan"];int count=Convert.ToInt32(plan["count"]);if(count==0)return 0;
+        int Quarantine(Dictionary<string,object> result,Dictionary<string,object> packet,string planKey="quarantine_plan",string prefix="_DXF_DUPLICATES__") {
+            VerifyCorelThread("prepare."+planKey);
+            var plan=(Dictionary<string,object>)result[planKey];int count=Convert.ToInt32(plan["count"]);if(count==0)return 0;
             dynamic doc=checkedDocument;
-            if(!Object.ReferenceEquals((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Документ изменился. Повторите тест.");
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Документ изменился. Повторите тест.");
             var refs=new Dictionary<int,object>();FindShapes(doc.ActivePage.Shapes,refs);
             var expected=new Dictionary<int,List<Dictionary<string,object>>>();
             foreach(Dictionary<string,object> c in (IEnumerable)packet["contours"]){int id=Convert.ToInt32(c["id"]);if(!expected.ContainsKey(id))expected[id]=new List<Dictionary<string,object>>();expected[id].Add(c);}
@@ -295,12 +768,20 @@ namespace CorelDXFAlpha {
             foreach(var pair in prepared){dynamic shape=pair.Value[0];if((bool)shape.Locked||!(bool)shape.Layer.Editable)throw new InvalidOperationException("Слой или дубль заблокирован. Разблокируйте его и повторите тест; дубли не перенесены.");}
             var selection=new List<object>();foreach(dynamic shape in app.ActiveSelectionRange)if(!whole.Contains((int)shape.StaticID))selection.Add(shape);
             bool changed=false;bool previousEvents=(bool)app.EventsEnabled;app.EventsEnabled=false;
-            doc.BeginCommandGroup("Автоперенос дублей CorelDXF Beta");
+            doc.BeginCommandGroup(planKey=="trash_plan"?"Сепарация мусора CorelDXF":"Автоперенос дублей CorelDXF Beta");
             try {
                 var layers=new Dictionary<string,object>();
                 foreach(var pair in prepared) {
                     dynamic shape=pair.Value[0];string name=(string)shape.Layer.Name;
-                    if(!layers.ContainsKey(name)){dynamic target=doc.ActivePage.CreateLayer("_DXF_DUPLICATES__"+name+"__"+Guid.NewGuid().ToString("N").Substring(0,8));changed=true;target.Printable=false;target.Color.CopyAssign(shape.Layer.Color);layers[name]=target;}
+                    if(planKey=="near_duplicate_plan") {
+                        var tags=new SortedSet<string>();
+                        foreach(Dictionary<string,object> detail in (IEnumerable)plan["details"])if(Convert.ToInt32(detail["id"])==pair.Key){
+                            string tag="dx="+Number(detail["dx_mm"]).ToString("0.0000",CultureInfo.InvariantCulture)+"_dy="+Number(detail["dy_mm"]).ToString("0.0000",CultureInfo.InvariantCulture)+"_mm";
+                            tags.Add(tag);
+                        }
+                        name+="__"+String.Join("__",new List<string>(tags).ToArray());
+                    }
+                    if(!layers.ContainsKey(name)){dynamic target=doc.ActivePage.CreateLayer(prefix+name+"__"+Guid.NewGuid().ToString("N").Substring(0,8));changed=true;target.Printable=false;target.Color.CopyAssign(shape.Layer.Color);layers[name]=target;}
                     if(pair.Value[1]==null)shape.MoveToLayer(layers[name]);
                     else {dynamic isolated=shape.Duplicate(0,0);isolated.Curve.CopyAssign(pair.Value[2]);isolated.MoveToLayer(layers[name]);shape.Curve.CopyAssign(pair.Value[1]);}
                 }
@@ -308,17 +789,114 @@ namespace CorelDXFAlpha {
                 doc.EndCommandGroup();
             }catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
             finally{app.EventsEnabled=previousEvents;}
-            AddLog("Автоматически перенесено дублей: "+count+". Каждый слой обработан отдельно. Технические слои _DXF_DUPLICATES__ исключены из DXF. Ctrl+Z отменяет перенос.");
+            if(planKey=="near_duplicate_plan") {
+                AddLog("Почти дубли перенесены на _DXF_NEAR_DUP__: "+count+". Координаты сохранены; Ctrl+Z отменяет перенос.");
+                foreach(Dictionary<string,object> detail in (IEnumerable)plan["details"])AddLog(String.Format(CultureInfo.InvariantCulture,"Слой {0}: объект {1}, подконтур {2} → оставлен {3}; ΔX={4:F6} мм, ΔY={5:F6} мм; смещение={6:F6} мм.",detail["layer"],detail["id"],detail["subpath"],detail["keep_id"],Number(detail["dx_mm"]),Number(detail["dy_mm"]),Number(detail["distance_mm"])));
+            }
+            else if(planKey=="trash_plan")AddLog("Перенесено мелких подконтуров < 1 мм: "+count+". Слой _DXF_TRASH__ исключён из DXF. Ctrl+Z отменяет перенос.");
+            else AddLog("Автоматически перенесено дублей: "+count+". Каждый слой обработан отдельно. Технические слои _DXF_DUPLICATES__ исключены из DXF. Ctrl+Z отменяет перенос.");
             return count;
         }
+        int ApplyShortRepair(Dictionary<string,object> result,Dictionary<string,object> packet) {
+            VerifyCorelThread("repair.apply");
+            var plan=(Dictionary<string,object>)result["repair_plan"];
+            int count=Convert.ToInt32(plan["count"]);if(count==0)return 0;
+            dynamic doc=checkedDocument;
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Документ изменился. Повторите расчёт исправления.");
+            checkedScale=Number(app.ConvertUnits(1,doc.Unit,3));
+            var refs=new Dictionary<int,object>();FindShapes(doc.ActivePage.Shapes,refs);
+            var expected=new Dictionary<int,List<Dictionary<string,object>>>();
+            foreach(Dictionary<string,object> c in (IEnumerable)packet["contours"]){int id=Convert.ToInt32(c["id"]);if(!expected.ContainsKey(id))expected[id]=new List<Dictionary<string,object>>();expected[id].Add(c);}
+            var edits=new Dictionary<int,Dictionary<int,Dictionary<string,object>>>();
+            foreach(Dictionary<string,object> edit in (IEnumerable)plan["edits"]){
+                int id=Convert.ToInt32(edit["id"]);if(!edits.ContainsKey(id))edits[id]=new Dictionary<int,Dictionary<string,object>>();
+                edits[id].Add(Convert.ToInt32(edit["subpath"]),edit);
+            }
+            var prepared=new Dictionary<int,object>();
+            foreach(var entry in edits){
+                int id=entry.Key;
+                if(!refs.ContainsKey(id)||!expected.ContainsKey(id))throw new InvalidOperationException("Объект изменился. Повторите расчёт.");
+                dynamic shape=refs[id];var paths=expected[id];
+                if((int)shape.Type!=3||(bool)shape.Locked||!(bool)shape.Layer.Editable||(string)shape.Layer.Name!=(string)paths[0]["layer"])
+                    throw new InvalidOperationException("Объект должен быть доступной для редактирования кривой на прежнем слое.");
+                dynamic curve=app.CreateCurve(doc);int pi=0;
+                foreach(dynamic path in shape.Curve.SubPaths){
+                    if((int)path.Segments.Count==0)throw new InvalidOperationException("Пустой подконтур: требуется ручная проверка.");
+                    if(pi>=paths.Count||(bool)path.Closed!=(bool)paths[pi]["closed"]||!SameSegments((IList)json.DeserializeObject(json.Serialize(paths[pi]["segments"])),(IList)json.DeserializeObject(json.Serialize(Decode(path,checkedScale)))))
+                        throw new InvalidOperationException("Геометрия изменилась после расчёта. Исправление не применено.");
+                    if(!entry.Value.ContainsKey(pi))curve.AppendCurve(path.GetCopy());
+                    else {
+                        var segments=(IList)entry.Value[pi]["segments"];
+                        var start=(IList)((IList)((IList)segments[0])[1])[0];
+                        dynamic rebuilt=curve.CreateSubPath(Number(start[0])/checkedScale,Number(start[1])/checkedScale);
+                        foreach(IList segment in segments){var points=(IList)segment[1];var end=(IList)points[3];
+                            if((string)segment[0]=="L")rebuilt.AppendLineSegment(Number(end[0])/checkedScale,Number(end[1])/checkedScale);
+                            else {var c1=(IList)points[1];var c2=(IList)points[2];rebuilt.AppendCurveSegment2(Number(end[0])/checkedScale,Number(end[1])/checkedScale,Number(c1[0])/checkedScale,Number(c1[1])/checkedScale,Number(c2[0])/checkedScale,Number(c2[1])/checkedScale);}
+                        }
+                        rebuilt.Closed=(bool)paths[pi]["closed"];
+                    }
+                    pi++;
+                }
+                if(pi!=paths.Count)throw new InvalidOperationException("Число подконтуров изменилось.");
+                prepared[id]=curve;
+            }
+            bool changed=false,events=(bool)app.EventsEnabled;app.EventsEnabled=false;
+            doc.BeginCommandGroup("Исправить короткие сегменты CorelDXF");
+            try {
+                foreach(var entry in prepared){changed=true;dynamic shape=refs[entry.Key];shape.Curve.CopyAssign(entry.Value);}
+                // Validate the actual Corel representation, not just the proposal.
+                foreach(var entry in edits){dynamic shape=refs[entry.Key];int pi=0;
+                    foreach(dynamic path in shape.Curve.SubPaths){
+                        var segments=entry.Value.ContainsKey(pi)?entry.Value[pi]["segments"]:expected[entry.Key][pi]["segments"];
+                        if((bool)path.Closed!=(bool)expected[entry.Key][pi]["closed"]||!SameSegments((IList)json.DeserializeObject(json.Serialize(segments)),(IList)json.DeserializeObject(json.Serialize(Decode(path,checkedScale)))))throw new InvalidOperationException("Corel изменил форму при записи. Исправление отменено.");
+                        pi++;
+                    }
+                    if(pi!=expected[entry.Key].Count)throw new InvalidOperationException("Corel изменил число подконтуров. Исправление отменено.");
+                }
+                ShowIssues(result,false);
+                doc.EndCommandGroup();
+            }catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
+            finally{app.EventsEnabled=events;}
+            return count;
+        }
+        async void RepairShort(bool onlySelected) {
+            if(busy)return;
+            Dictionary<string,object> target=null;
+            if(onlySelected){int index=issueList.SelectedIndex;if(index<0||index>=shownIssues.Count||(string)shownIssues[index]["kind"]!="short"){status.Text="Сначала выберите короткий сегмент в списке замечаний.";return;}
+                if(!SameDocument((object)app.ActiveDocument,(object)checkedDocument)||(int)app.ActiveDocument.ActivePage.Index!=checkedPage){status.Text="Вернитесь к проверенной странице или повторите Тест.";return;}target=shownIssues[index];}
+            Busy(true);cancelled=false;job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);log.Clear();
+            try {
+                status.Text="Расчёт исправления коротких сегментов…";
+                var packet=await Capture("check");TracePhase("repair.capture.return");packet["prepare_cutting"]=false;
+                packet["repair_short"]=new Dictionary<string,object>{{"selected",target}};
+                var result=await Work(packet);var plan=(Dictionary<string,object>)result["repair_plan"];
+                int count=Convert.ToInt32(plan["count"]);
+                string text=String.Format(CultureInfo.InvariantCulture,"Можно исправить: {0}\nТребуют ручной проверки: {1}\nМаксимальное отклонение не более: {2:0.######} мм\nДопуск исправления: {3:0.###} мм\n\nЗамкнутость сохранена. Новых пересечений и разрывов не найдено.\nИзменения и метки отменяются одним Ctrl+Z.",count,plan["skipped"],Number(plan["max_deviation_mm"]),Number(plan["budget_mm"]));
+                if(count==0){status.Text="Допустимых исправлений нет.";AddLog(text);if(Convert.ToBoolean(plan["rejected"]))AddLog("Предложение отклонено: проверка выявила новые замечания или не завершилась.");return;}
+                if(MessageBox.Show(text+"\n\nПрименить исправление?","CorelDXF — исправление коротких сегментов",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes){status.Text="Исправление не применено.";return;}
+                int applied=ApplyShortRepair(result,packet);
+                status.Text="Исправлено участков: "+applied+". Ctrl+Z отменяет исправление.";
+                summary.Text="Осталось замечаний: "+((IList)result["issues"]).Count;
+                AddLog(text);AddLog(status.Text);TracePhase("repair.done");
+            }catch(OperationCanceledException ex){status.Text=ex.Message;}
+            catch(Exception ex){Failure(ex);}
+            finally{Busy(false);}
+        }
         string IssueName(string kind) {
-            switch(kind){case "duplicate":return "Дубль";case "cross_layer_duplicate":return "Дубль между слоями (проверить)";case "short":return "Сегмент короче 0,01 мм (проверить)";case "zero":return "Нулевой участок";case "overlap":return "Наложение";case "intersection":return "Пересечение / касание";case "open":return "Разрыв / открытый контур";case "gap":return "Внутренний разрыв";case "spike":return "Узкий возврат / шип (проверить)";default:return kind;}
+            switch(kind){case "join_backtracking":return "Стык не соединён: возврат по линии";case "join_different_color":return "Стык не соединён: разные цвета";case "join_different_style":return "Стык не соединён: разное оформление";case "join_ambiguous":return "Стык не соединён: несколько соседей";case "join_validation_rejected":return "Стык не соединён: не прошёл проверку";case "join_unresolved":return "ОШИБКА: остался соединяемый стык";case "unsupported":return "Неподдерживаемый объект — обработать вручную";case "duplicate":return "Дубль";case "cross_layer_duplicate":return "Дубль между слоями (проверить)";case "short":return "Сегмент короче 0,01 мм (проверить)";case "zero":return "Нулевой участок";case "overlap":return "Наложение";case "intersection":return "Пересечение / касание";case "open":return "Разрыв / открытый контур";case "gap":return "Внутренний разрыв";case "spike":return "Узкий возврат / шип (проверить)";default:return kind;}
         }
         void FocusIssue() {
-            int index=issueList.SelectedIndex;if(index<0||index>=issueMarkers.Count)return;
-            if((string)app.ActiveDocument.FullFileName!=(string)checkedDocument.FullFileName||(int)app.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Вернитесь к проверенной странице.");
-            dynamic marker=issueMarkers[index];app.ActiveWindow.ActiveView.SetViewPoint(marker.CenterX,marker.CenterY,800);
+            int index=issueList.SelectedIndex;if(index<0||index>=shownIssues.Count)return;
+            dynamic doc=checkedDocument;
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Вернитесь к проверенной странице.");
+            // The exact diagnostic position is independent of marker grouping,
+            // deleted/moved marks, the current zoom, and a later unit change.
+            var point=(IList)shownIssues[index]["point"];
+            double scale=Number(app.ConvertUnits(1,doc.Unit,3));
+            double x=Number(point[0])/scale,y=Number(point[1])/scale,width=16/scale;
+            doc.ActiveWindow.ActiveView.SetViewArea(x-width/2,y-width/2,width,width);
         }
+        void TryFocusIssue(){if(busy)return;try{FocusIssue();}catch(Exception ex){AddLog("Не удалось показать место: "+ex.Message);}}
         bool BoxHits(double[] a,double[] b) {return a[0]<b[2]+.8&&a[2]+.8>b[0]&&a[1]<b[3]+.8&&a[3]+.8>b[1];}
         double[] LabelBox(double x,double y,double w,double h,List<double[]> occupied) {
             for(int ring=0;ring<2000;ring++)for(int side=0;side<8;side++) {
@@ -331,23 +909,25 @@ namespace CorelDXFAlpha {
             }
             throw new InvalidOperationException("Не удалось разместить номера без наложения.");
         }
-        void ShowIssues(Dictionary<string,object> result) {
-            issueList.Items.Clear();issueMarkers.Clear();issueList.Visibility=Visibility.Collapsed;
+        void ShowIssues(Dictionary<string,object> result,bool ownGroup=true) {
+            VerifyCorelThread("marks.begin");
+            issueList.Items.Clear();issueMarkers.Clear();shownIssues.Clear();SetIssueVisibility(false);
             dynamic doc=checkedDocument;
-            if(!Object.ReferenceEquals((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Документ или страница изменились. Повторите тест.");
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=checkedPage)throw new InvalidOperationException("Документ или страница изменились. Повторите тест.");
+            var selectionBefore=new HashSet<int>();foreach(dynamic shape in app.ActiveSelectionRange)selectionBefore.Add((int)shape.StaticID);
             var issues=(IList)result["issues"];var groups=(IEnumerable)result["marker_groups"];
             var old=OwnedMarks(doc.ActivePage);
-            dynamic created=null;bool changed=false;doc.BeginCommandGroup("Метки проверки CorelDXF Beta");
+            dynamic created=null;bool changed=false;if(ownGroup)doc.BeginCommandGroup("Метки проверки CorelDXF Beta");
             try {
                 var occupied=new List<double[]>();
                 foreach(Dictionary<string,object> group in groups){var p=(IList)group["point"];double px=Number(p[0]),py=Number(p[1]);occupied.Add(new double[]{px-2,py-2,px+2,py+2});}
-                for(int i=0;i<issues.Count;i++)issueMarkers.Add(null);
+                for(int i=0;i<issues.Count;i++){issueMarkers.Add(null);shownIssues.Add((Dictionary<string,object>)issues[i]);}
                 foreach(Dictionary<string,object> group in groups) {
-                    if(created==null){created=doc.ActivePage.CreateLayer("_DXF_CHECK_ALPHA_"+Guid.NewGuid().ToString("N").Substring(0,8));created.Printable=false;changed=true;}
+                    if(created==null){created=doc.ActivePage.CreateLayer("_DXF_CHECK_ALPHA_"+Guid.NewGuid().ToString("N").Substring(0,8));changed=true;created.Printable=false;}
                     var point=(IList)group["point"];double px=Number(point[0]),py=Number(point[1]),x=px/checkedScale,y=py/checkedScale,r=2/checkedScale;
                     dynamic circle=created.CreateEllipse2(x,y,r,r);circle.Name="DXF_ALPHA_MARKER_V1";circle.Fill.ApplyNoFill();circle.Outline.Width=.3/checkedScale;circle.Outline.Color.RGBAssign(255,0,180);
-                    var captions=new List<string>();foreach(object n in (IEnumerable)group["numbers"]){int index=Convert.ToInt32(n)-1;issueMarkers[index]=circle;captions.Add((index+1).ToString());}
-                    dynamic label=created.CreateArtisticText(x+r,y+r,String.Join(",",captions.ToArray()));label.Name="DXF_ALPHA_MARKER_V1";label.Text.Story.Size=9;label.Fill.UniformColor.RGBAssign(255,0,180);
+                    var captions=new List<string>();foreach(object n in (IEnumerable)group["numbers"]){int index=Convert.ToInt32(n)-1;issueMarkers[index]=index;captions.Add((index+1).ToString());}
+                    dynamic label=created.CreateArtisticText(x+r,y+r,String.Join(",",captions.ToArray()),0,0,"Arial",9.0f);label.Name="DXF_ALPHA_MARKER_V1";TracePhase("marks.label.size");TracePhase("marks.label.fill");label.Fill.ApplyUniformFill(app.CreateRGBColor(255,0,180));TracePhase("marks.label.layout");
                     var box=LabelBox(px,py,Number(label.SizeWidth)*checkedScale,Number(label.SizeHeight)*checkedScale,occupied);occupied.Add(box);
                     label.Move(box[0]/checkedScale-Number(label.LeftX),box[1]/checkedScale-Number(label.BottomY));
                     double ex=Math.Max(box[0],Math.Min(px,box[2])),ey=Math.Max(box[1],Math.Min(py,box[3]));
@@ -357,56 +937,121 @@ namespace CorelDXFAlpha {
                 foreach(Dictionary<string,object> issue in issues) {
                     number++;var point=(IList)issue["point"];
                     string description=number+". "+IssueName((string)issue["kind"])+" · "+issue["layer"]+" · X="+Number(point[0]).ToString("0.###")+" Y="+Number(point[1]).ToString("0.###")+" мм";
-                    issueList.Items.Add(description);AddLog(description);
+                    AddIssueItem(number,(string)issue["kind"],(string)issue["layer"],Number(point[0]),Number(point[1]));AddLog(description);
                 }
-                foreach(dynamic layer in old){layer.Editable=true;layer.Delete();changed=true;}
+                foreach(dynamic layer in old){TracePhase("marks.replace.old");layer.Editable=true;layer.Delete();changed=true;}
                 if(created!=null)created.Editable=false;
-                doc.EndCommandGroup();
-            }catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
-            if(issueMarkers.Count>0){issueList.Visibility=Visibility.Visible;AddLog("Щёлкните строку ошибки для приближения. Розовые метки — отдельный непечатаемый слой; Ctrl+Z отменяет метки.");}
+                if(ownGroup)doc.EndCommandGroup();
+            }catch{if(ownGroup)doc.EndCommandGroup();if(ownGroup&&changed)doc.Undo();throw;}
+            finally{RestoreSourceSelection(doc,selectionBefore);}
+            if(issueMarkers.Count>0){SetIssueVisibility(true);AddLog("Щёлкните ошибку для приближения. Высота списка регулируется разделителем над журналом. Розовые метки — отдельный непечатаемый слой; Ctrl+Z отменяет метки.");}
+            TracePhase("marks.done");
         }
         async Task<Dictionary<string,object>> Work(Dictionary<string,object> packet) {
+            VerifyCorelThread("worker.begin");
             File.WriteAllText(Path.Combine(job,"geometry.json"),json.Serialize(packet));
             string result=Path.Combine(job,"result.json");if(File.Exists(result))File.Delete(result);
             var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
-            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];}catch{}};
+            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];}catch{}};
             timer.Start();
             try {
                 using(var process=StartWorker(false)){
                     await Task.Run(()=>{if(!process.WaitForExit(600000)){process.Kill();throw new TimeoutException("Обработчик не завершился за 10 минут. Corel не остановлен.");}});
+                    VerifyCorelThread("worker.return");
                     if(cancelled)throw new OperationCanceledException("Операция отменена.");
-                    if(process.ExitCode!=0){var state=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(job,"status.json")));throw new InvalidOperationException((string)state["message"]);}
+                    if(process.ExitCode!=0){var state=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));throw new InvalidOperationException((string)state["message"]);}
                 }
-                return json.Deserialize<Dictionary<string,object>>(File.ReadAllText(result));
+                return json.Deserialize<Dictionary<string,object>>(ReadSharedText(result));
             }finally{timer.Stop();}
         }
-        async void Run(string mode) {
+        void Run(string mode){StartOnCorelThread(()=>RunOnUi(mode));}
+        async void RunOnUi(string mode) {
             if(busy)return;
-            Busy(true);cancelled=false;job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);log.Clear();summary.Text="";mail.IsEnabled=false;
+            Busy(true);cancelled=false;acceptInfoOmission=false;job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);log.Clear();summary.Text="";mail.IsEnabled=false;
             try {
+                VerifyCorelThread("run.begin");
+                // Old selection events and COM references to generated circles
+                // must not outlive another document duplication/close cycle.
+                issueList.Items.Clear();issueMarkers.Clear();shownIssues.Clear();SetIssueVisibility(false);
                 status.Text="Чтение геометрии из CorelDRAW…";await Dispatcher.Yield(DispatcherPriority.Background);
-                var packet=await Capture(mode);AddLog("Контуров: "+contours.Count+". Текст преобразован в копии: "+textCount+".");
-                var result=await Work(packet);
-                int moved=0;
-                if(mode=="check") {
-                    moved=Quarantine(result,packet);
-                    if(moved>0) {
-                        File.Copy(Path.Combine(job,"geometry.json"),Path.Combine(job,"geometry-before-quarantine.json"));
-                        File.Copy(Path.Combine(job,"result.json"),Path.Combine(job,"result-before-quarantine.json"));
-                        packet=await Capture(mode);result=await Work(packet);
-                        result["duplicates_moved"]=moved;File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
-                    }
+                var packet=await Capture(mode);AddLog("Контуров: "+contours.Count+". Текстовых объектов прочитано: "+textCount+".");
+                int moved=0,nearMoved=0,trash=0;
+                Dictionary<string,object> result;
+                if(mode=="optimize") {
+                    packet["prepare_cutting"]=false;
+                    result=await Work(packet);
+                    AddLog("Предпросмотр: форма CDR не меняется. Дубли и мусор рассчитаны для очистки рабочей геометрии; исключения перечислены в отчёте.");
+                }else {
+                // Both export and Test use the same ordered preparation.
+                packet["mode"]="check";
+                result=await Work(packet);
+                moved=Quarantine(result,packet);
+                if(moved>0) {
+                    File.Copy(Path.Combine(job,"geometry.json"),Path.Combine(job,"geometry-before-quarantine.json"));
+                    File.Copy(Path.Combine(job,"result.json"),Path.Combine(job,"result-before-quarantine.json"));
+                    packet=await Capture(mode);packet["mode"]="check";result=await Work(packet);
+                }
+                nearMoved=Quarantine(result,packet,"near_duplicate_plan","_DXF_NEAR_DUP__");
+                if(nearMoved>0) {
+                    File.Copy(Path.Combine(job,"geometry.json"),Path.Combine(job,"geometry-before-near-duplicates.json"));
+                    File.Copy(Path.Combine(job,"result.json"),Path.Combine(job,"result-before-near-duplicates.json"));
+                    packet=await Capture(mode);packet["mode"]="check";result=await Work(packet);
+                }
+                trash=Quarantine(result,packet,"trash_plan","_DXF_TRASH__");
+                if(trash>0) {
+                    File.Copy(Path.Combine(job,"geometry.json"),Path.Combine(job,"geometry-before-trash.json"));
+                    File.Copy(Path.Combine(job,"result.json"),Path.Combine(job,"result-before-trash.json"));
+                }
+                if(moved>0||nearMoved>0||trash>0||mode!="check") {
+                    packet=await Capture(mode);result=await Work(packet);
+                }
+                }
+                if(result.ContainsKey("needs_preparation"))throw new InvalidOperationException("Геометрия изменилась во время подготовки. Повторите операцию; DXF не сохранён.");
+                result["duplicates_moved"]=moved;result["near_duplicates_moved"]=nearMoved;result["trash_moved"]=trash;
+                File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
+                AddLog("Режим: "+cuttingProfile.Text+". Дубли: "+moved+"; почти дубли: "+nearMoved+"; мелкие подконтуры: "+trash+".");
+                if(result.ContainsKey("join_report")){
+                    var jr=(Dictionary<string,object>)result["join_report"];
+                    AddLog("Соединений цепочек: "+jr["joined"]+"; замыканий: "+jr["closed"]+"; неоднозначных концов: "+jr["ambiguous_tips"]+".");
+                    if(jr.ContainsKey("max_endpoint_shift_mm"))AddLog("Максимальный сдвиг соединяемого конца: "+Number(jr["max_endpoint_shift_mm"]).ToString("0.######")+" мм.");
+                    if(jr.ContainsKey("rejected_components")&&Convert.ToInt32(jr["rejected_components"])>0)AddLog("Цепочек оставлено без соединения после проверки: "+jr["rejected_components"]+".");
+                }
+                if(result.ContainsKey("remaining_join_pairs"))foreach(Dictionary<string,object> pair in (IEnumerable)result["remaining_join_pairs"]){
+                    var point=(IList)pair["point"];AddLog(IssueName("join_"+(string)pair["reason"])+" · "+pair["layer"]+" · X="+Number(point[0]).ToString("0.###")+" Y="+Number(point[1]).ToString("0.###")+" мм.");
+                }
+                if(result.ContainsKey("route_report")){
+                    var rr=(Dictionary<string,object>)result["route_report"];
+                    if(rr.ContainsKey("travel_before_mm"))AddLog("Расчётный холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");
                 }
                 if(result.ContainsKey("needs_confirmation")){
-                    if(MessageBox.Show("Найдены места для визуальной проверки:\n"+json.Serialize(result["issue_counts"])+"\nЭкспортировать с предупреждениями?","CorelDXF Beta",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes){status.Text="Экспорт не подтверждён. DXF не изменён.";return;}
-                    packet["warnings_accepted"]=true;result=await Work(packet);
+                    if(MessageBox.Show((string)result["message"],"CorelDXF Beta",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes){status.Text="Экспорт не подтверждён. DXF не изменён.";return;}
+                    string stage=(string)result["confirmation_stage"];string acceptance=stage=="DXF"?"post_warnings_accepted":stage=="review"?"review_accepted":"warnings_accepted";
+                    if(packet.ContainsKey(acceptance))throw new InvalidOperationException("Повторное подтверждение не принято. DXF не сохранён.");
+                    packet[acceptance]=true;result=await Work(packet);
+                    if(result.ContainsKey("needs_confirmation"))throw new InvalidOperationException("Повторный запрос остановлен. DXF не опубликован; повторите экспорт.");
                 }
+                result["duplicates_moved"]=moved;result["near_duplicates_moved"]=nearMoved;result["trash_moved"]=trash;File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
                 summary.Text="Контуры: "+result["contours"]+" · сегменты: "+result["segments_before"]+" → "+result["segments_after"];
                 AddLog("Результаты проверки: "+json.Serialize(result["issue_counts"]));
-                if(mode=="check")ShowIssues(result);
-                if(result.ContainsKey("saved_dxf")){status.Text="DXF сохранён";AddLog((string)result["saved_dxf"]);if(result["backup"]!=null)AddLog("Прежний файл: "+result["backup"]);}
-                else {status.Text=mode=="check"?(issueMarkers.Count>0?"Найдены места: "+issueMarkers.Count+". Выберите строку.":"Проверка завершена: замечаний нет."):"Оптимизация рассчитана для DXF";AddLog(mode=="check"?(moved>0?"Уникальная геометрия сохранена; лишние дубли находятся на технических слоях.":"Геометрия исходных объектов не изменена."):"Исходный CDR не изменён. Оптимизация применяется при экспорте DXF.");}
+                if(mode=="check"){
+                    try{ShowIssues(result);}
+                    catch(COMException error){
+                        TracePhase("marks.failed");
+                        AddLog("CorelDRAW не смог нарисовать метки (0x"+error.ErrorCode.ToString("X8")+"). Результаты проверки доступны в списке.");
+                        issueList.Items.Clear();issueMarkers.Clear();shownIssues.Clear();
+                        foreach(Dictionary<string,object> issue in (IList)result["issues"]){
+                            shownIssues.Add(issue);issueMarkers.Add(null);var point=(IList)issue["point"];
+                            AddIssueItem(shownIssues.Count,(string)issue["kind"],(string)issue["layer"],Number(point[0]),Number(point[1]));
+                        }
+                        SetIssueVisibility(shownIssues.Count>0);
+                    }
+                }
+                if(result.ContainsKey("saved_dxf")){
+                    if(result.ContainsKey("film_layers"))foreach(Dictionary<string,object> detail in (IEnumerable)result["film_layers"])AddLog("Плёнка: "+detail["source"]+" → "+detail["layer"]+" · контуров: "+detail["entities"]);
+                    status.Text="DXF сохранён";AddLog((string)result["saved_dxf"]);if(result["backup"]!=null)AddLog("Прежний файл: "+result["backup"]);}
+                else {status.Text=mode=="check"?(issueMarkers.Count>0?"Найдены места: "+issueMarkers.Count+". Выберите строку.":"Проверка завершена: замечаний нет."):"Оптимизация рассчитана для DXF";AddLog(mode=="check"?(moved+nearMoved+trash>0?"Уникальная геометрия сохранена; дубли и мелкие подконтуры находятся на технических слоях.":"Геометрия исходных объектов не изменена."):(moved+nearMoved+trash>0?"Дубли и мелкие подконтуры сохранены на технических слоях. Ctrl+Z отменяет переносы.":"Геометрия исходного CDR не изменена. Оптимизация применяется при экспорте DXF."));}
                 AddLog("Журнал сохранён.");
+                TracePhase("run.done");
             }catch(OperationCanceledException ex){status.Text=ex.Message;AddLog(ex.Message);}
             catch(Exception ex){Failure(ex);}
             finally{Busy(false);mail.IsEnabled=job!=null;}

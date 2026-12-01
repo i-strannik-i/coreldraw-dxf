@@ -1,4 +1,4 @@
-"""Separate per-user Alpha installer. No VBA, VSTA, elevation or beta writes."""
+"""Per-user native beta installer. No VBA, VSTA or elevation required."""
 import csv
 import ctypes
 from datetime import datetime
@@ -26,7 +26,7 @@ try:
 except ImportError:
     from setup_report import SetupReport,send_report
 
-VERSION='0.13.1'
+VERSION='0.15.9'
 HOME=Path(os.environ['LOCALAPPDATA'])/'CorelDXFAlpha'
 
 

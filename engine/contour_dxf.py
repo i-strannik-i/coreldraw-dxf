@@ -9,7 +9,7 @@ def distance_to_chord(point, start, end):
     return math.hypot(point[0]-start[0]-t*dx, point[1]-start[1]-t*dy)
 
 
-def polyline_vertices(segments, closed, tolerance):
+def polyline_vertices(segments, closed, tolerance, allow_arcs=True):
     from convert_cdr import circle_fit, split
     if tolerance <= 0 or not math.isfinite(tolerance):
         raise ValueError('Для экспорта связанных контуров допуск аппроксимации должен быть больше нуля.')
@@ -22,7 +22,7 @@ def polyline_vertices(segments, closed, tolerance):
         if max(distance_to_chord(p, start, end) for p in (c1, c2)) <= tolerance:
             vertices.append((*start, 0.))
             return
-        arc = circle_fit(points, tolerance)
+        arc = circle_fit(points, tolerance) if allow_arcs else None
         if arc:
             center, radius, a, b = arc
             cross = (start[0]-center[0])*(c1[1]-start[1])-(start[1]-center[1])*(c1[0]-start[0])
@@ -61,4 +61,4 @@ def requires_closed(layer):
     name = layer.strip().upper()
     if name.startswith('BACK_'):
         name = name[5:]
-    return name in ('CUT_OUT', 'CUT_IN', 'OUT', 'IN', 'P', 'D') or name.startswith('P_') or (name.startswith('D') and name[1:].replace('.', '', 1).isdigit())
+    return name in ('CUT_OUT', 'CUT_IN', 'OUT', 'IN', 'P', 'D') or name.startswith(('CUT_OUT_', 'CUT_IN_', 'P_')) or (name.startswith('D') and name[1:].replace('.', '', 1).isdigit())

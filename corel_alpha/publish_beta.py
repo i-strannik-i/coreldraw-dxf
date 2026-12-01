@@ -1,66 +1,194 @@
-"""Publish a verified native beta; credentials stay in memory, never in files."""
+"""Publish source, release, beta channel and shared mirror as one verified operation."""
 import argparse
+import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 ROOT=Path(__file__).resolve().parent
+PROJECT=ROOT.parent
 REPO='i-strannik-i/coreldraw-dxf'
+API='https://api.github.com/repos/'+REPO
+BASE='https://github.com/'+REPO+'/releases/download/'
+MANIFEST='CorelDXF-latest.json'
+
+
+def digest_file(path):
+    h=hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_package(dist):
+    from corel_alpha.updates import validate
+    import re
+    info=json.loads((dist/MANIFEST).read_text(encoding='utf-8-sig'))
+    validate(info,'0.0.0',27)
+    installer=dist/info['file']
+    if installer.stat().st_size!=info['size'] or digest_file(installer)!=info['sha256']:
+        raise ValueError('Installer size or SHA-256 differs from manifest')
+    for name in ('build.py','setup_alpha.py','worker.py','AlphaPanel.cs'):
+        match=re.search(r'(?:VERSION|Version)\s*=\s*["\x27]([^"\x27]+)',(ROOT/name).read_text(encoding='utf-8-sig'))
+        if not match or match[1]!=info['version']:raise ValueError('Source version differs: '+name)
+    return info,installer
+
+
+def atomic_json(path,value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(prefix=path.name+'.',suffix='.pending',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:json.dump(value,f,ensure_ascii=False,indent=2)
+        os.replace(name,path)
+    finally:Path(name).unlink(missing_ok=True)
+
+
+def mirror_shared(installer,info,folder):
+    from corel_alpha.updates import version
+    folder=Path(folder);folder.mkdir(parents=True,exist_ok=True);manifest=folder/MANIFEST
+    if manifest.exists() and version(json.loads(manifest.read_text(encoding='utf-8-sig'))['version'])>version(info['version']):
+        raise ValueError('Refusing to downgrade shared channel')
+    target=folder/info['file']
+    if target.exists() and digest_file(target)!=info['sha256']:raise ValueError('Published version differs; increase version')
+    if not target.exists():
+        fd,name=tempfile.mkstemp(prefix=info['file']+'.',suffix='.pending',dir=folder)
+        try:
+            with os.fdopen(fd,'wb') as out,Path(installer).open('rb') as src:
+                for chunk in iter(lambda:src.read(1024*1024),b''):out.write(chunk)
+            if Path(name).stat().st_size!=info['size'] or digest_file(name)!=info['sha256']:raise ValueError('Shared installer verification failed')
+            os.replace(name,target)
+        finally:Path(name).unlink(missing_ok=True)
+    atomic_json(manifest,info)
+    if json.loads(manifest.read_text(encoding='utf-8'))!=info:raise ValueError('Shared manifest verification failed')
+    return str(target)
+
+
+class SafeRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        result=super().redirect_request(req,fp,code,msg,headers,newurl)
+        if result is not None and urllib.parse.urlsplit(req.full_url).netloc!=urllib.parse.urlsplit(newurl).netloc:
+            result.remove_header('Authorization')
+        return result
+
+
+class GitHub:
+    def __init__(self):
+        cp=subprocess.run(['git','credential','fill'],input='protocol=https\nhost=github.com\n\n',text=True,capture_output=True,check=True,timeout=30)
+        self.token=dict(line.split('=',1) for line in cp.stdout.splitlines() if '=' in line).get('password')
+        if not self.token:raise RuntimeError('GitHub credential unavailable')
+        self.opener=urllib.request.build_opener(SafeRedirect())
+    def request(self,url,method='GET',data=None,content_type='application/json'):
+        if not url.startswith((API+'/', 'https://uploads.github.com/repos/'+REPO+'/')):raise ValueError('Unexpected GitHub endpoint')
+        headers={'Authorization':'Bearer '+self.token,'User-Agent':'CorelDXF-Release','Accept':'application/vnd.github+json','Content-Type':content_type}
+        if isinstance(data,dict):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
+        with self.opener.open(urllib.request.Request(url,data=data,headers=headers,method=method),timeout=180) as r:return json.load(r)
+
+
+def source_files():
+    # Explicit allowlist: no local drawings, captures, documents or builds.
+    paths=[]
+    for folder in ('corel_alpha','corel_export','engine'):paths.extend((PROJECT/folder).glob('*.py'))
+    paths.extend((PROJECT/'corel_alpha').glob('*.cs'));paths.extend((PROJECT/'corel_alpha/assets').glob('*.png'))
+    paths.extend(PROJECT.glob('test_*.py'));paths.extend(PROJECT.glob('test_*.cs'))
+    for name in ('AGENTS.md','README.md','RELEASE_NOTES.md','LICENSE','requirements.txt','build.py','publish_release.py','repair_toolbar.py','ПРАВИЛА_ЭКСПОРТА.txt','СПРАВКА_ПО_СЛОЯМ.txt','corel_alpha/README_RU.txt'):
+        p=PROJECT/name
+        if p.is_file():paths.append(p)
+    return sorted(set(paths))
+
+
+def publish_sources(gh,version):
+    head=gh.request(API+'/git/ref/heads/main')['object']['sha'];commit=gh.request(API+'/git/commits/'+head)
+    tree=gh.request(API+'/git/trees/'+commit['tree']['sha']+'?recursive=1')
+    existing={x['path']:x['sha'] for x in tree['tree'] if x['type']=='blob'};entries=[]
+    for path in source_files():
+        name=path.relative_to(PROJECT).as_posix();data=path.read_bytes()
+        sha=hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+        if existing.get(name)==sha:continue
+        blob=gh.request(API+'/git/blobs','POST',dict(content=base64.b64encode(data).decode('ascii'),encoding='base64'))
+        entries.append(dict(path=name,mode='100644',type='blob',sha=blob['sha']))
+    if not entries:return head
+    tree=gh.request(API+'/git/trees','POST',dict(base_tree=commit['tree']['sha'],tree=entries))
+    created=gh.request(API+'/git/commits','POST',dict(message='Release CorelDXF Beta '+version+' and verify both update channels',tree=tree['sha'],parents=[head]))
+    gh.request(API+'/git/refs/heads/main','PATCH',dict(sha=created['sha'],force=False))
+    return created['sha']
+
+
+def public_json(url):
+    with urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'CorelDXF-Release-Verify'}),timeout=40) as r:return json.load(r)
+
+
+def verify_public_release(info):
+    base=BASE+'v'+info['version']+'/'
+    if public_json(base+MANIFEST)!=info:raise ValueError('Public release manifest differs')
+    h=hashlib.sha256();size=0
+    with urllib.request.urlopen(urllib.request.Request(base+info['file'],headers={'User-Agent':'CorelDXF-Release-Verify'}),timeout=60) as r:
+        for chunk in iter(lambda:r.read(1024*1024),b''):size+=len(chunk);h.update(chunk)
+    if size!=info['size'] or h.hexdigest()!=info['sha256']:raise ValueError('Public installer verification failed')
+
+
+def publish_release(gh,info,installer,commit):
+    tag='v'+info['version']
+    body='CorelDXF Beta '+info['version']+' — встроенная панель CorelDRAW 2024–2026 x64.\n\n'
+    body+='Изменения после 0.13.1:\n- Профили плоттера, лазера и фрезеровки; соединение концов и порядок резки.\n- Перенос дублей, почти дублей и мусора на технические слои.\n- Повторная проверка записанного DXF и уточнение проблемных кривых.\n- Защита от самопересечений при объединении путей.\n- Восстановление исходного документа после рабочей копии.\n- Понятные пояснения по настройкам слоёв только в статусе.\n\n'
+    body+='Проверено в CorelDRAW 2026 на локальных копиях чертежей. CorelDRAW 2024/2025 требуют отдельной живой проверки.\nУстановка после закрытия CorelDRAW; предыдущая установка сохраняется в резервной копии.'
+    try:release=gh.request(API+'/releases/tags/'+tag)
+    except urllib.error.HTTPError as error:
+        if error.code!=404:raise
+        drafts=[r for r in gh.request(API+'/releases?per_page=100') if r['tag_name']==tag]
+        if len(drafts)>1:raise RuntimeError('Multiple drafts for version')
+        release=drafts[0] if drafts else gh.request(API+'/releases','POST',dict(tag_name=tag,target_commitish=commit,name='CorelDXF Beta '+info['version'],body=body,draft=True,prerelease=True))
+    for path in (installer,ROOT/'dist'/MANIFEST):
+        digest='sha256:'+digest_file(path);asset=next((x for x in release['assets'] if x['name']==path.name),None)
+        if asset:
+            if asset.get('digest')!=digest:raise ValueError('Existing release asset differs or cannot be verified')
+            continue
+        if not release['draft']:raise ValueError('Published release incomplete; refusing to alter it')
+        url=release['upload_url'].split('{')[0]+'?name='+urllib.parse.quote(path.name)
+        asset=gh.request(url,'POST',path.read_bytes(),'application/octet-stream')
+        if asset.get('digest')!=digest:raise ValueError('Uploaded release asset digest differs')
+    if release['draft']:release=gh.request(API+'/releases/'+str(release['id']),'PATCH',dict(draft=False,prerelease=True))
+    verify_public_release(info)
+    return release['html_url']
+
+
+def publish_channel(gh,info):
+    from corel_alpha.updates import version
+    path=API+'/contents/releases/beta.json';old=gh.request(path);previous=json.loads(base64.b64decode(old['content']))
+    if version(previous['version'])>version(info['version']):raise ValueError('Refusing to downgrade GitHub channel')
+    if previous==info:return
+    gh.request(path,'PUT',dict(message='Publish beta update channel '+info['version'],sha=old['sha'],branch='main',content=base64.b64encode(json.dumps(info,ensure_ascii=False,indent=2).encode()).decode()))
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--publish',action='store_true');args=parser.parse_args()
-    manifest=ROOT/'dist/CorelDXF-latest.json';info=json.loads(manifest.read_text())
-    installer=ROOT/'dist'/info['file']
-    if hashlib.sha256(installer.read_bytes()).hexdigest()!=info['sha256']:raise ValueError('Installer hash mismatch')
-    credential=subprocess.run(['git','credential','fill'],input='protocol=https\nhost=github.com\n\n',text=True,capture_output=True,check=True)
-    fields=dict(line.split('=',1) for line in credential.stdout.splitlines() if '=' in line)
-    token=fields.get('password')
-    if not token:raise RuntimeError('GitHub credential is unavailable')
-    def request(url,method='GET',data=None,content_type='application/json'):
-        if not url.startswith(('https://api.github.com/repos/'+REPO+'/', 'https://uploads.github.com/repos/'+REPO+'/')):raise ValueError('Unexpected GitHub endpoint')
-        headers={'Authorization':'Bearer '+token,'User-Agent':'CorelDXF-Release','Accept':'application/vnd.github+json','Content-Type':content_type}
-        if isinstance(data,dict):data=json.dumps(data,ensure_ascii=False).encode('utf-8')
-        with urllib.request.urlopen(urllib.request.Request(url,data=data,headers=headers,method=method),timeout=180) as response:
-            return json.load(response)
-    api='https://api.github.com/repos/'+REPO
-    tag='v'+info['version']
-    sha=subprocess.run(['git','rev-parse','HEAD'],text=True,capture_output=True,check=True).stdout.strip()
-    body='''Встроенная бета-панель CorelDRAW 2024–2026 x64 без VBA. Геометрия обрабатывается отдельным процессом.
-
-- Заменяет предыдущую альфу и внешнюю VBA-бету с резервной копией для отката.
-- Картинки пропускаются на любых слоях, включая группы; текст экспортируется кривыми из временной копии.
-- Тест автоматически переносит точные дубли внутри каждого слоя на технические слои, исключённые из DXF. Совпадения между слоями допустимы.
-- Список дефектов, разнесённые метки и переход к месту. Кнопка «Убрать метки» сохраняет перенесённые дубли.
-- Автоматическая проверка бета-канала GitHub и папки beta; «Установить обновление» появляется только при наличии новой версии. Размер и SHA-256 проверяются до запуска.
-- Установщик ждёт закрытия Corel, заменяет прежнюю версию, запускает Corel и закрывается.
-
-266 автоматических тестов прошли. Реальные проверки: CorelDRAW 2026, пропуск растров, экспорт, перенос дублей, отмена и установка обновления. CorelDRAW 2024/2025 на этой машине не проверены.
-PowerClip и объекты мастер-страницы пока не поддерживаются. Проверка обязательной замкнутости зависит от назначения слоя. Оптимизация применяется к DXF.
-'''
-    try:release=request(api+'/releases/tags/'+tag)
-    except urllib.error.HTTPError as error:
-        if error.code!=404:raise
-        drafts=[r for r in request(api+'/releases?per_page=100') if r.get('tag_name')==tag]
-        if len(drafts)>1:raise RuntimeError('Multiple release drafts exist for this version')
-        release=drafts[0] if drafts else request(api+'/releases','POST',{'tag_name':tag,'target_commitish':sha,'name':'CorelDXF Beta '+info['version']+' — встроенная панель','body':body,'draft':True,'prerelease':True})
-    for path in (installer,manifest):
-        digest='sha256:'+hashlib.sha256(path.read_bytes()).hexdigest()
-        existing=next((a for a in release.get('assets',[]) if a['name']==path.name),None)
-        if existing:
-            if existing.get('digest')!=digest:raise RuntimeError('Existing asset differs; do not overwrite a published version')
-            continue
-        if not release['draft']:raise RuntimeError('Refusing to add assets to a published release')
-        endpoint=release['upload_url'].split('{')[0]+'?name='+urllib.parse.quote(path.name)
-        asset=request(endpoint,'POST',path.read_bytes(),'application/octet-stream')
-        if asset.get('digest') and asset['digest']!=digest:raise RuntimeError('Uploaded hash differs')
-    if args.publish and release['draft']:
-        release=request(api+'/releases/'+str(release['id']),'PATCH',{'draft':False,'prerelease':True})
-    print(json.dumps({'url':release['html_url'],'draft':release['draft'],'tag':tag},ensure_ascii=False))
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--publish',action='store_true');args=parser.parse_args()
+    import sys
+    sys.path.insert(0,str(PROJECT));from corel_alpha import updates
+    dist=ROOT/'dist';info,installer=verify_package(dist)
+    if not args.publish:
+        print(json.dumps(dict(version=info['version'],status='local_only',next='python corel_alpha/publish_beta.py --publish'),ensure_ascii=False));return
+    receipt=dist/'release-state.json';atomic_json(receipt,dict(version=info['version'],status='publishing',sha256=info['sha256']))
+    try:
+        gh=GitHub();print('Publishing release sources',flush=True);commit=publish_sources(gh,info['version'])
+        print('Publishing and verifying GitHub release',flush=True);url=publish_release(gh,info,installer,commit)
+        print('Publishing shared installer and channel',flush=True);shared=mirror_shared(installer,info,updates.shared_folder())
+        print('Advancing GitHub beta channel',flush=True);publish_channel(gh,info)
+        atomic_json(PROJECT/'releases/beta.json',info)
+        for attempt in range(31):
+            remote=updates.check('0.0.0',27)
+            if remote['version']==info['version'] and remote['checked_sources']==2 and updates.remote_manifest(updates.CHANNEL_URL)==info:break
+            if attempt==30:raise ValueError('Public channel cache has not refreshed; publication is not verified')
+            print('Waiting for public update channel cache',flush=True);time.sleep(10)
+        atomic_json(receipt,dict(version=info['version'],status='published_verified',sha256=info['sha256'],source_commit=commit,url=url,shared=shared,checked_sources=2))
+        print(json.dumps(dict(version=info['version'],status='published_verified',url=url,shared=shared),ensure_ascii=False),flush=True)
+    except Exception as error:
+        atomic_json(receipt,dict(version=info['version'],status='publication_incomplete',error=str(error),sha256=info['sha256']));raise
 
 
 if __name__=='__main__':main()

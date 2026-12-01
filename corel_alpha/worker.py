@@ -1,5 +1,6 @@
 """Alpha geometry worker. Receives coordinates only; never connects to Corel."""
 import argparse
+import hashlib
 from collections import Counter
 import json
 import math
@@ -12,13 +13,21 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.13.1'
+VERSION = '0.15.9'
 
 
 def atomic_json(path, value):
     path=Path(path);pending=path.with_suffix('.writing')
     pending.write_text(json.dumps(value,ensure_ascii=False,allow_nan=False),encoding='utf-8')
-    os.replace(pending,path)
+    # Windows readers/scanners can briefly deny atomic replacement. Retain
+    # the previous complete JSON and retry rather than failing the whole job.
+    for attempt in range(10):
+        try:
+            os.replace(pending,path)
+            return
+        except PermissionError:
+            if attempt==9:raise
+            time.sleep(min(.005*2**attempt,.1))
 
 
 def validate(packet):
@@ -55,8 +64,41 @@ def process(job):
     from optimize_curves import optimize
     from contour_dxf import polyline_vertices
     from save_outputs import publish_file
+    from corel_alpha.cutting import profile_settings,excluded_from_check,trash_plan
+    from corel_alpha.near_duplicates import near_duplicate_plan
     job=Path(job).resolve();packet=json.loads((job/'geometry.json').read_text(encoding='utf-8-sig'))
     contours=validate(packet)
+    profile=profile_settings(packet)
+    check_tolerance=min(.005,profile['tolerance']/8)
+    approval_keys={'review_accepted','warnings_accepted','post_warnings_accepted'}
+    packet_hash=hashlib.sha256(json.dumps({k:v for k,v in packet.items() if k not in approval_keys},sort_keys=True,separators=(',',':'),allow_nan=False).encode('utf-8')).hexdigest()
+    pending_path=job/'pending-review.json'
+    if packet['mode']=='export' and packet.get('review_accepted'):
+        if not pending_path.exists():raise ValueError('Нет проверенного результата для подтверждения. Повторите экспорт.')
+        pending=json.loads(pending_path.read_text(encoding='utf-8'));draft=job/'drawing.dxf'
+        if pending['packet_hash']!=packet_hash or not draft.exists() or hashlib.sha256(draft.read_bytes()).hexdigest()!=pending['dxf_hash']:
+            raise ValueError('Результат изменился после проверки. DXF не опубликован; повторите экспорт.')
+        if (job/'cancel').exists():raise InterruptedError('Экспорт отменён. DXF не изменён.')
+        response=pending['response'];target=Path(packet['target'])
+        response.update(saved_dxf=str(target),backup=publish_file(draft,target),entities=response['contours'])
+        for key in ('needs_confirmation','confirmation_stage','message'):response.pop(key,None)
+        response.update(worker_corel_connected=False,com_modules_loaded=any(n.startswith(('win32com','pythoncom')) for n in sys.modules))
+        atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Готово'))
+        return response
+
+    if 'repair_short' in packet:
+        from corel_alpha.short_repair import propose
+        atomic_json(job/'status.json',dict(state='working',message='Проверка исправления коротких сегментов…'))
+        plan=propose(contours,profile['tolerance'],packet['repair_short'].get('selected'),
+                     cancelled=lambda:(job/'cancel').exists())
+        response=dict(ok=True,version=VERSION,mode='repair',repair_plan=plan,
+                      issues=plan['issues'],issue_counts=plan['issue_counts'],marker_groups=plan['marker_groups'])
+        atomic_json(job/'result.json',response)
+        atomic_json(job/'status.json',dict(state='done',message='Исправление рассчитано'))
+        return response
+    # Split the total deviation budget between fitting and DXF approximation.
+    fit_tolerance=profile['tolerance']/2
+    export_tolerance=profile['tolerance']/2
     if packet['mode']=='export':
         target=Path(packet['target'])
         if packet.get('channel')=='beta':
@@ -74,49 +116,165 @@ def process(job):
         last_progress[0]=now
         atomic_json(job/'status.json',dict(state='working',message=label,details=details))
     progress('Проверка исходной геометрии')
-    checked=[c for c in contours if c['layer'].strip().upper()!='INFO']
-    result=audit_alpha(checked,tolerance=.1,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
+    checked=[c for c in contours if not excluded_from_check(c)]
+    duplicates=quarantine_plan(checked)
+    near=near_duplicate_plan(contours,packet.get('separate_near_duplicates',False))
+    debris=trash_plan(contours,packet.get('separate_trash',False))
+    if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count']):
+        # Preparation precedes diagnostics, so thousands of tiny remnants
+        # cannot exhaust the intersection budget before they are relocated.
+        response=dict(ok=True,version=VERSION,mode=packet['mode'],contours=len(contours),
+                      segments_before=sum(len(c['segments']) for c in contours),
+                      segments_after=sum(len(c['segments']) for c in contours),
+                      issues=[],issue_counts={},marker_groups=[],marker_tolerance_mm=.1,
+                      quarantine_plan=duplicates,near_duplicate_plan=near,trash_plan=debris,needs_preparation=True,
+                      cutting_profile=profile,worker_corel_connected=False)
+        atomic_json(job/'result.json',response)
+        atomic_json(job/'status.json',dict(state='done',message='Требуется подготовка'))
+        return response
+    from corel_alpha.path_prepare import checked_join,new_critical,order_paths,without_plan,remaining_join_pairs
+    cleanup_preview={}
+    if packet['mode']=='optimize':
+        for name,make in (('duplicates',lambda cs:quarantine_plan([c for c in cs if not excluded_from_check(c)])),
+                          ('near_duplicates',lambda cs:near_duplicate_plan(cs,packet.get('separate_near_duplicates',False))),
+                          ('trash',lambda cs:trash_plan(cs,packet.get('separate_trash',False)))):
+            plan=make(contours);cleanup_preview[name]=plan['count'];contours=without_plan(contours,plan)
+        checked=[c for c in contours if not excluded_from_check(c)]
+    source_count=len(contours)
+    result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
     issues=result['issues'];counts=dict(Counter(i['kind'] for i in issues))
     if not result['complete']:raise InterruptedError('Проверка отменена')
+    join_report=dict(enabled=False,joined=0,closed=0,connectors=0,ambiguous_tips=0)
+    if packet.get('join_enabled',False):
+        def audit_join(values):
+            progress('Проверка соединённых цепочек')
+            result=audit_alpha([c for c in values if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
+            if not result['complete']:raise InterruptedError('Проверка соединения отменена')
+            return result
+        contours,join_report=checked_join(contours,float(packet.get('join_tolerance_mm',.02)),issues,audit_join,progress)
+        if join_report['joined'] or join_report['closed']:issues=audit_join(contours)['issues']
     optimized=[];before=after=0
     for c in contours:
-        progress('Оптимизация DXF',layer=c['layer'])
+        progress('Упрощение геометрии',layer=c['layer'])
         segments=c['segments'];before+=len(segments)
-        reduced=optimize(segments,.05,lambda done,total:progress('Оптимизация DXF',done=done,total=total)) if packet.get('optimize',True) else segments
-        after+=len(reduced);optimized.append((c,reduced))
+        reduced=optimize(segments,fit_tolerance,lambda done,total:progress('Упрощение геометрии',done=done,total=total)) if packet.get('optimize',True) and not excluded_from_check(c) else segments
+        after+=len(reduced);optimized.append(dict(c,segments=reduced))
+    optimization_rejected=False
+    if after!=before:
+        fitted_audit=audit_alpha([c for c in optimized if not excluded_from_check(c)],tolerance=check_tolerance,
+                                cancelled=lambda:(job/'cancel').exists())
+        if not fitted_audit['complete']:raise InterruptedError('Проверка упрощения отменена')
+        if new_critical(issues,fitted_audit['issues'],2*fit_tolerance+1e-6):
+            optimized=contours;after=before;optimization_rejected=True
+        else:issues=fitted_audit['issues']
+    route_report=dict(enabled=False)
+    if packet.get('route_enabled',False):optimized,route_report=order_paths(optimized,progress)
+    contours=optimized
+    remaining=[]
+    if packet.get('join_enabled',False):
+        remaining=remaining_join_pairs(contours,float(packet.get('join_tolerance_mm',.02)))
+        for pair in remaining:
+            issues.append(dict(kind='join_'+pair['reason'],ids=pair['ids'],layer=pair['layer'],point=pair['point'],approx=False))
+        if packet['mode']=='export' and any(pair['reason']=='unresolved' for pair in remaining):
+            raise ValueError('Остались однозначные несоединённые концы в допуске. Соединение не завершено; DXF не опубликован.')
+    counts=dict(Counter(i['kind'] for i in issues))
     response=dict(ok=True,version=VERSION,mode=packet['mode'],contours=len(contours),
                   segments_before=before,segments_after=after,issues=issues,issue_counts=counts,
                   source=packet.get('source'),scope=packet.get('scope'),corel_version=packet.get('corel_version'),
                   host_pid=packet.get('host_pid'),worker_pid=os.getpid(),text_objects_outlined=packet.get('text_objects_outlined',0))
+    response['source_contours']=source_count
+    response['join_report']=join_report
+    response['remaining_join_pairs']=remaining
+    response['route_report']=route_report
+    response['cleanup_preview']=cleanup_preview
+    response['excluded_objects']=packet.get('excluded_objects',[])
+    response['converted_objects']=packet.get('converted_objects',0)
+    response['optimization_rejected']=optimization_rejected
     response['marker_groups']=group_markers(issues,.1)
     response['marker_tolerance_mm']=.1
-    response['quarantine_plan']=quarantine_plan(checked)
+    response['quarantine_plan']=duplicates
+    response['near_duplicate_plan']=near
+    response['trash_plan']=debris
+    response['cutting_profile']=profile
+    response['optimization_tolerance_mm']=profile['tolerance']
     if packet['mode']=='export':
+        # Only the Corel host can relocate original objects. Never publish an
+        # export while host-side preparation is still pending.
+        if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count']):
+            response.update(needs_preparation=True,message='Сначала перенесите дубли и мелкие подконтуры, затем повторите экспорт.')
+            atomic_json(job/'result.json',response)
+            atomic_json(job/'status.json',dict(state='done',message='Требуется подготовка'))
+            return response
         if counts.get('zero') or counts.get('gap'):raise ValueError('Нулевые участки и внутренние разрывы блокируют экспорт. Исправьте их по результатам проверки.')
-        if any(counts.get(k) for k in ('intersection','overlap','duplicate','spike','open','cross_layer_duplicate','short')) and not packet.get('warnings_accepted'):
-            response.update(needs_confirmation=True,message='Обнаружены места для визуальной проверки. Подтвердите экспорт с предупреждениями.')
-        else:
-            drawing=ezdxf.new('R2010');drawing.header['$INSUNITS']=4;drawing.header['$MEASUREMENT']=1
-            model=drawing.modelspace()
-            layer_colors={}
-            for c in contours:
-                entry=layer_colors.setdefault(c['layer'],dict(rgb=c.get('layer_rgb',c.get('rgb',[0,0,0])),override=c.get('layer_override_color',False),strokes=set()))
-                entry['strokes'].add(tuple(c.get('rgb',[0,0,0])))
-            for name,entry in layer_colors.items():
-                layer=drawing.layers.get(name) if name in drawing.layers else drawing.layers.new(name)
-                # Match the established exporter: Aspire displays one colour per layer.
-                layer.rgb=next(iter(entry['strokes'])) if not entry['override'] and len(entry['strokes'])==1 else tuple(entry['rgb'])
-            for c,segments in optimized:
-                progress('Запись контуров',layer=c['layer'])
-                name=c['layer']
+        drawing=ezdxf.new('R2010');drawing.header['$INSUNITS']=4;drawing.header['$MEASUREMENT']=1
+        model=drawing.modelspace()
+        from corel_alpha.film_layers import layout,assign_layer_colors,nearest_aci
+        specs,routes,film_report=layout(contours,packet.get('film_layers',False))
+        assign_layer_colors(drawing,specs)
+        response['film_layers']=film_report
+        from ezdxf.path import make_path
+        from vector_audit import audit
+        output=job/'drawing.dxf'
+        fallback_keys=set()
+        retry_tolerances=[export_tolerance,export_tolerance,min(export_tolerance,check_tolerance),min(export_tolerance,check_tolerance/5)]
+        for attempt, retry_tolerance in enumerate(retry_tolerances):
+            if attempt:
+                model.delete_all_entities()
+            for c,name in zip(contours,routes):
+                progress('Запись контуров' if not attempt else 'Повторная запись проблемных контуров отрезками',layer=c['layer'])
                 color=c.get('rgb',[0,0,0])
                 true_color=(color[0]<<16)|(color[1]<<8)|color[2]
-                model.add_lwpolyline(polyline_vertices(segments,c['closed'],.05),format='xyb',close=c['closed'],dxfattribs={'layer':name,'true_color':true_color})
-            output=job/'drawing.dxf';drawing.saveas(output)
+                arcs=profile['arcs'] and (c['layer'],c['id']) not in fallback_keys
+                tolerance=retry_tolerance if (c['layer'],c['id']) in fallback_keys else export_tolerance
+                model.add_lwpolyline(polyline_vertices(c['segments'],c['closed'],tolerance,arcs),format='xyb',close=c['closed'],dxfattribs={'layer':name,'true_color':true_color,'color':nearest_aci(tuple(color))})
+            drawing.saveas(output)
             reread=ezdxf.readfile(output)
-            if len(reread.modelspace())!=len(contours) or reread.audit().has_errors:raise ValueError('Проверка записанного DXF не пройдена')
-            progress('Сохранение DXF')
-            response.update(saved_dxf=str(target),backup=publish_file(output,target),entities=len(reread.modelspace()))
+            if len(reread.modelspace())!=len(contours) or reread.audit().has_errors:
+                raise ValueError('Проверка записанного DXF не пройдена')
+            final=[]
+            for c,e in zip(contours,reread.modelspace()):
+                if excluded_from_check(c):continue
+                tolerance=retry_tolerance if (c['layer'],c['id']) in fallback_keys else export_tolerance
+                points=[tuple(p)[:2] for p in make_path(e).flattening(distance=tolerance/4)]
+                # Compare by the original layer even when its DXF name is normalized.
+                final.append(dict(c,segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
+            post=audit(final,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
+            if not post['complete']:raise ValueError('Повторная проверка DXF не завершена. Файл не сохранён.')
+            defects=new_critical(issues,post['issues'],2*profile['tolerance']+1e-6)
+            if any(i['kind']=='zero' for i in post['issues']):
+                raise ValueError('После оптимизации найден нулевой участок. DXF не сохранён.')
+            if not defects:break
+            affected={(i['layer'],sid) for i in defects for sid in i['ids']}
+            adjustable={key for c in contours for key in [(c['layer'],c['id'])]
+                        if key in affected and any(segment[0]=='B' for segment in c['segments'])}
+            if attempt<len(retry_tolerances)-1 and adjustable:
+                fallback_keys.update(adjustable)
+                continue
+            atomic_json(job/'postcheck-failure.json',dict(new_defects=defects,issues=post['issues']))
+            raise ValueError('В записанном DXF появились новые пересечения или дефекты вне допуска. Безопасная запись не удалась; DXF не опубликован. Подробности: postcheck-failure.json.')
+        response['arc_fallback']=dict(objects=len(fallback_keys),contours=sum((c['layer'],c['id']) in fallback_keys for c in contours),method='bounded_lines' if fallback_keys else None,tolerance_mm=retry_tolerance if fallback_keys else export_tolerance,attempts=attempt+1)
+        response['postcheck']=dict(complete=True,issues=post['issues'],contours=len(final))
+        existing={(i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) for i in issues}
+        extra=[dict(i,stage='DXF',approx=True) for i in post['issues'] if (i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) not in existing]
+        if extra:
+            issues.extend(extra);response['issue_counts']=dict(Counter(i['kind'] for i in issues))
+            response['marker_groups']=group_markers(issues,.1)
+        needs_review=bool(issues or packet.get('excluded_objects') or remaining or optimization_rejected)
+        legacy_accepted=(not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
+        if needs_review and not legacy_accepted:
+            titles={'intersection':'Пересечения','overlap':'Наложения','duplicate':'Дубли','short':'Короткие сегменты','open':'Открытые контуры','spike':'Возвраты','join_backtracking':'Стык с возвратом','join_different_color':'Стыки разных цветов','join_different_style':'Разное оформление','join_ambiguous':'Неоднозначные стыки','join_validation_rejected':'Стыки не прошли проверку'}
+            totals=Counter(i['kind'] for i in issues)
+            notes='; '.join(f'{titles.get(k,k)}: {n}' for k,n in totals.items()) or 'нет'
+            response.update(needs_confirmation=True,confirmation_stage='review',message=(
+                f"Проверка завершена. Контуров: {len(contours)}; исключено объектов: {len(packet.get('excluded_objects',[]))}.\n"
+                f"Соединений: {join_report.get('joined',0)}; замыканий: {join_report.get('closed',0)}; оставшихся близких стыков: {len(remaining)}.\n"
+                f"Сегменты: {before} → {after}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"
+                f"Замечания исходной геометрии и DXF: {notes}.\n\nСохранить DXF с этими замечаниями?"))
+            atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))
+            atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Требуется одно подтверждение'))
+            return response
+        progress('Сохранение DXF')
+        response.update(saved_dxf=str(target),backup=publish_file(output,target),entities=len(reread.modelspace()))
     response['worker_corel_connected']=False
     response['com_modules_loaded']=any(n.startswith(('win32com','pythoncom')) for n in sys.modules)
     atomic_json(job/'result.json',response)

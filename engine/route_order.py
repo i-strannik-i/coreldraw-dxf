@@ -8,7 +8,7 @@ def route_length(contours, order):
                for a,b in zip(order,order[1:]))
 
 
-def optimize_route(contours):
+def optimize_route(contours, bounds_func=None, progress=None):
     """Greedy travel reduction, with conservative inside-before-outside ordering.
 
     Control-point bounds enclose Beziers. A closed contour enclosing another
@@ -22,11 +22,14 @@ def optimize_route(contours):
     ends=[c['segments'][-1][1][-1] for c in contours]
     bounds=[]
     for c in contours:
+        if bounds_func is not None:
+            bounds.append(bounds_func(c['segments']));continue
         points=[p for _,segment in c['segments'] for p in segment]
         xs,ys=zip(*points)
         bounds.append((min(xs),min(ys),max(xs),max(ys)))
     dependencies=[set() for _ in contours]
     for i,outer in enumerate(contours):
+        if progress and i%64==0:progress('Вложенность контуров',done=i,total=count)
         if not outer['closed']:continue
         a=bounds[i]
         for j,b in enumerate(bounds):
@@ -35,6 +38,7 @@ def optimize_route(contours):
     def build(nearest):
         remaining=set(original);done=set();order=[]
         while remaining:
+            if progress and len(order)%128==0:progress('Порядок контуров',done=len(order),total=count)
             available=[i for i in remaining if dependencies[i]<=done]
             if nearest and order:
                 chosen=min(available,key=lambda i:(math.dist(ends[order[-1]],starts[i]),i))
