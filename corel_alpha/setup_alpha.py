@@ -26,7 +26,7 @@ try:
 except ImportError:
     from setup_report import SetupReport,send_report
 
-VERSION='0.15.11'
+VERSION='0.15.12'
 HOME=Path(os.environ['LOCALAPPDATA'])/'CorelDXFAlpha'
 
 

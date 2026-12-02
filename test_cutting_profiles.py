@@ -96,8 +96,9 @@ class CuttingProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'result_alpha.dxf';target.write_bytes(b'previous')
             with patch('optimize_curves.optimize',return_value=bad):
-                with self.assertRaisesRegex(ValueError,'новые пересечения'):
-                    self.run_job(folder,[square()])
+                r=self.run_job(folder,[square()])
+                self.assertTrue(r['geometry_guard'])
+                self.assertTrue(r['needs_confirmation'])
             self.assertEqual(target.read_bytes(),b'previous')
 
     def test_internal_gap_still_blocks_export(self):
@@ -113,9 +114,12 @@ class CuttingProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with patch('optimize_curves.optimize',return_value=bad):
                 for accepted in (False,True):
-                    with self.assertRaisesRegex(ValueError,'новые пересечения'):
-                        self.run_job(folder,[square()],warnings_accepted=True,post_warnings_accepted=accepted)
-                    self.assertFalse((Path(folder)/'result_alpha.dxf').exists())
+                    r=self.run_job(folder,[square()],warnings_accepted=True,post_warnings_accepted=accepted)
+                    self.assertTrue(r['geometry_guard'])
+                    self.assertTrue(r['postcheck']['complete'])
+                    import ezdxf
+                    d=ezdxf.readfile(Path(folder)/'result_alpha.dxf')
+                    self.assertEqual(len(d.modelspace()),1)
 
 
 if __name__=='__main__':unittest.main()

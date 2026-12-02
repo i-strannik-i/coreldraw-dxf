@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.11'
+VERSION = '0.15.12'
 
 
 def atomic_json(path, value):
@@ -149,6 +149,9 @@ def process(job):
         if zero_cleanup['count']:cleanup_preview['zeros']=zero_cleanup['count']
         contours=without_zeros(contours,zero_cleanup)
         checked=[c for c in contours if not excluded_from_check(c)]
+    from corel_alpha.geometry_guard import identify,guarded,regressions
+    contours=identify(contours);checked=[c for c in contours if not excluded_from_check(c)]
+    guard_report=[]
     source_count=len(contours)
     result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
     issues=result['issues'];counts=dict(Counter(i['kind'] for i in issues))
@@ -160,22 +163,31 @@ def process(job):
             result=audit_alpha([c for c in values if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
             if not result['complete']:raise InterruptedError('Проверка соединения отменена')
             return result
+        before_join=contours
         contours,join_report=checked_join(contours,float(packet.get('join_tolerance_mm',.02)),issues,audit_join,progress)
-        if join_report['joined'] or join_report['closed']:issues=audit_join(contours)['issues']
+        contours,restored=guarded(before_join,contours,'Соединение концов',check_tolerance,allow_closing=True,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+        guard_report.extend(restored)
+        if restored:
+            accepted=[c['_join'] for c in contours if '_join' in c]
+            for k in ('joined','closed','connectors'):join_report[k]=sum(c[k] for c in accepted)
+            join_report['rejected_components']=join_report.get('rejected_components',0)+len(restored)
+            restored_keys={i for d in restored for k in d['keys'] for i in k}
+            for c in contours:
+                if restored_keys.intersection(c['_guard_keys']) and '_join' not in c:c['_join_rejected']=True
+        if join_report['joined'] or join_report['closed'] or restored:issues=audit_join(contours)['issues']
     optimized=[];before=after=0
     for c in contours:
         progress('Упрощение геометрии',layer=c['layer'])
         segments=c['segments'];before+=len(segments)
         reduced=optimize(segments,fit_tolerance,lambda done,total:progress('Упрощение геометрии',done=done,total=total)) if packet.get('optimize',True) and not excluded_from_check(c) else segments
         after+=len(reduced);optimized.append(dict(c,segments=reduced))
-    optimization_rejected=False
-    if after!=before:
-        fitted_audit=audit_alpha([c for c in optimized if not excluded_from_check(c)],tolerance=check_tolerance,
-                                cancelled=lambda:(job/'cancel').exists())
+    optimized,restored=guarded(contours,optimized,'Упрощение кривых',check_tolerance,2*fit_tolerance+1e-6,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+    guard_report.extend(restored);optimization_rejected=bool(restored)
+    after=sum(len(c['segments']) for c in optimized)
+    if optimized!=contours:
+        fitted_audit=audit_alpha([c for c in optimized if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
         if not fitted_audit['complete']:raise InterruptedError('Проверка упрощения отменена')
-        if new_critical(issues,fitted_audit['issues'],2*fit_tolerance+1e-6):
-            optimized=contours;after=before;optimization_rejected=True
-        else:issues=fitted_audit['issues']
+        issues=fitted_audit['issues']
     route_report=dict(enabled=False)
     if packet.get('route_enabled',False):optimized,route_report=order_paths(optimized,progress)
     contours=optimized
@@ -199,6 +211,7 @@ def process(job):
     response['excluded_objects']=packet.get('excluded_objects',[])
     response['converted_objects']=packet.get('converted_objects',0)
     response['optimization_rejected']=optimization_rejected
+    response['geometry_guard']=guard_report
     response['marker_groups']=group_markers(issues,.1)
     response['marker_tolerance_mm']=.1
     response['quarantine_plan']=duplicates
@@ -239,6 +252,7 @@ def process(job):
         from vector_audit import audit
         output=job/'drawing.dxf'
         fallback_keys=set()
+        baseline_dxf=[c for c in contours if not excluded_from_check(c)]
         retry_tolerances=[export_tolerance,export_tolerance,min(export_tolerance,check_tolerance),min(export_tolerance,check_tolerance/5)]
         for attempt, retry_tolerance in enumerate(retry_tolerances):
             if attempt:
@@ -260,13 +274,14 @@ def process(job):
                 tolerance=retry_tolerance if (c['layer'],c['id']) in fallback_keys else export_tolerance
                 points=[tuple(p)[:2] for p in make_path(e).flattening(distance=tolerance/4)]
                 # Compare by the original layer even when its DXF name is normalized.
-                final.append(dict(c,segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
+                final.append(dict(c,closed=bool(e.closed),segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
             post=audit(final,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
             if not post['complete']:raise ValueError('Повторная проверка DXF не завершена. Файл не сохранён.')
-            defects=new_critical(issues,post['issues'],2*profile['tolerance']+1e-6)
+            defects=regressions(baseline_dxf,final,issues,post['issues'],2*profile['tolerance']+1e-6,cancelled=lambda:(job/'cancel').exists())
             if any(i['kind']=='zero' for i in post['issues']):
                 raise ValueError('После оптимизации найден нулевой участок. DXF не сохранён.')
             if not defects:break
+            guard_report.extend(dict(d,stage='Запись и чтение DXF',action='retry_previous_contour_with_tighter_lines') for d in defects)
             affected={(i['layer'],sid) for i in defects for sid in i['ids']}
             adjustable={key for c in contours for key in [(c['layer'],c['id'])]
                         if key in affected and any(segment[0]=='B' for segment in c['segments'])}
@@ -274,7 +289,9 @@ def process(job):
                 fallback_keys.update(adjustable)
                 continue
             atomic_json(job/'postcheck-failure.json',dict(new_defects=defects,issues=post['issues']))
-            raise ValueError('В записанном DXF появились новые пересечения или дефекты вне допуска. Безопасная запись не удалась; DXF не опубликован. Подробности: postcheck-failure.json.')
+            response.update(blocked_export=True,geometry_guard=guard_report,message='Проверка обнаружила ухудшение после записи DXF. Повторная запись затронутых контуров не устранила проблему. Прежний DXF сохранён; новые дефекты доступны в журнале postcheck-failure.json.')
+            atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message=response['message']))
+            return response
         response['arc_fallback']=dict(objects=len(fallback_keys),contours=sum((c['layer'],c['id']) in fallback_keys for c in contours),method='bounded_lines' if fallback_keys else None,tolerance_mm=retry_tolerance if fallback_keys else export_tolerance,attempts=attempt+1)
         response['postcheck']=dict(complete=True,issues=post['issues'],contours=len(final))
         existing={(i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) for i in issues}
@@ -282,7 +299,7 @@ def process(job):
         if extra:
             issues.extend(extra);response['issue_counts']=dict(Counter(i['kind'] for i in issues))
             response['marker_groups']=group_markers(issues,.1)
-        needs_review=bool(issues or packet.get('excluded_objects') or remaining or optimization_rejected or (zero_preview and zeros['count']))
+        needs_review=bool(issues or packet.get('excluded_objects') or remaining or guard_report or optimization_rejected or (zero_preview and zeros['count']))
         legacy_accepted=(not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
         if needs_review and not legacy_accepted:
             titles={'intersection':'Пересечения','overlap':'Наложения','duplicate':'Дубли','short':'Короткие сегменты','open':'Открытые контуры','spike':'Возвраты','join_backtracking':'Стык с возвратом','join_different_color':'Стыки разных цветов','join_different_style':'Разное оформление','join_ambiguous':'Неоднозначные стыки','join_validation_rejected':'Стыки не прошли проверку'}
@@ -294,6 +311,7 @@ def process(job):
                 f"Сегменты: {before} → {after}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
                 (f"Найдено нулевых сегментов: {zeros['count']}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.\n\n" if zero_preview and zeros['count'] else "")+
                 f"Остальные замечания исходной геометрии и DXF: {notes}.\n\n"+
+                (f'Защита геометрии: отклонено изменений / повторных записей: {len(guard_report)}. Причины: '+ '; '.join(sorted({d['reason'] for d in guard_report}))+'.\n\n' if guard_report else '')+
                 ('Что можно сделать:\n'+'\n'.join(suggestions)+'\n\n' if suggestions else '')+
                 ("Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))

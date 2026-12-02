@@ -70,6 +70,12 @@ def propose(contours, tolerance, selected=None, cancelled=None):
             eligible += len(removed)
             edits.append(dict(contour_index=ci, id=sid, subpath=subpath, segments=after['segments'],
                               removed=len(removed), max_deviation_mm=max(bounds)))
+    from corel_alpha.geometry_guard import identify,guarded
+    safe,guard_report=guarded(identify(contours),identify(changed),'Исправление коротких сегментов',allowance=2*budget+1e-6,cancelled=cancelled)
+    accepted={c['_guard_keys'][0]:c for c in safe}
+    edits=[e for e in edits if accepted[e['contour_index']]['segments']==e['segments']]
+    eligible=sum(e['removed'] for e in edits)
+    changed=[accepted[i] for i in range(len(contours))]
     checked = lambda values: [c for c in values if not excluded_from_check(c)]
     baseline = audit_alpha(checked(contours), tolerance=.005, cancelled=cancelled)
     post = audit_alpha(checked(changed), tolerance=.005, cancelled=cancelled)
@@ -90,11 +96,11 @@ def propose(contours, tolerance, selected=None, cancelled=None):
             break
         points.pop(nearest)
     # Match locations too: equal counts must not hide a newly created crossing.
-    rejected = bool(new or not baseline['complete'] or not post['complete'] or (selected is not None and total>1))
+    rejected = bool((guard_report and not eligible) or new or not baseline['complete'] or not post['complete'] or (selected is not None and total>1))
     if rejected:
         edits = []; eligible = 0; post = baseline
     return dict(count=eligible, requested=total, skipped=total-eligible, edits=edits,
                 max_deviation_mm=max((e['max_deviation_mm'] for e in edits), default=0),
-                budget_mm=budget, rejected=rejected, issues=post['issues'],
+                budget_mm=budget, rejected=rejected,geometry_guard=guard_report, issues=post['issues'],
                 issue_counts=dict(Counter(i['kind'] for i in post['issues'])),
                 marker_groups=group_markers(post['issues'], .1))

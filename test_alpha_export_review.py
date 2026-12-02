@@ -14,10 +14,10 @@ class SingleExportReviewTests(unittest.TestCase):
     def test_one_review_includes_source_and_dxf_and_approval_does_not_recalculate(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=self.packet(tmp);target=Path(p['target']);target.write_bytes(b'previous')
-            post=dict(complete=True,issues=[dict(kind='open',ids=[1],layer='CUT_OUT',point=[0,0],approx=False)])
+            post=dict(complete=True,issues=[dict(kind='short',ids=[1],layer='CUT_OUT',point=[0,0],approx=False)])
             with patch('vector_audit.audit',return_value=post):r=self.run_packet(tmp,p)
             self.assertEqual(r['confirmation_stage'],'review');self.assertTrue(r['postcheck']['complete'])
-            self.assertTrue(r['issue_counts'].get('duplicate'));self.assertTrue(r['issue_counts'].get('open'))
+            self.assertTrue(r['issue_counts'].get('duplicate'));self.assertTrue(r['issue_counts'].get('short'))
             self.assertEqual(target.read_bytes(),b'previous')
             p['review_accepted']=True
             with patch('optimize_curves.optimize',side_effect=AssertionError('recalculated after approval')):r=self.run_packet(tmp,p)
@@ -77,8 +77,8 @@ class ArcFallbackTests(unittest.TestCase):
     def test_persistent_defect_still_blocks_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'arc_alpha.dxf';target.write_bytes(b'previous')
-            with self.assertRaisesRegex(ValueError,'Безопасная запись не удалась'):
-                self.run_case(folder,True)
+            result,_,_=self.run_case(folder,True)
+            self.assertTrue(result['blocked_export'])
             self.assertEqual(target.read_bytes(),b'previous')
             self.assertTrue((Path(folder)/'postcheck-failure.json').exists())
 

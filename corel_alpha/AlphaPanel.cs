@@ -19,7 +19,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.11";
+        const string Version="0.15.12";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -1043,7 +1043,8 @@ namespace CorelDXFAlpha {
                 packet["repair_short"]=new Dictionary<string,object>{{"selected",target}};
                 var result=await Work(packet);var plan=(Dictionary<string,object>)result["repair_plan"];
                 int count=Convert.ToInt32(plan["count"]);
-                string text=String.Format(CultureInfo.InvariantCulture,"Можно исправить: {0}\nТребуют ручной проверки: {1}\nМаксимальное отклонение не более: {2:0.######} мм\nДопуск исправления: {3:0.###} мм\n\nЗамкнутость сохранена. Новых пересечений и разрывов не найдено.\nИзменения и метки отменяются одним Ctrl+Z.",count,plan["skipped"],Number(plan["max_deviation_mm"]),Number(plan["budget_mm"]));
+                string guardNotes="";if(plan.ContainsKey("geometry_guard"))foreach(Dictionary<string,object> detail in (IEnumerable)plan["geometry_guard"])guardNotes+="\nСлой "+detail["layer"]+", объекты "+json.Serialize(detail["ids"])+": "+detail["reason"]+" — исходная форма сохранена.";
+                string text=String.Format(CultureInfo.InvariantCulture,"Можно исправить: {0}\nТребуют ручной проверки: {1}\nМаксимальное отклонение не более: {2:0.######} мм\nДопуск исправления: {3:0.###} мм\n\nЗамкнутость, сохранность отверстий и вложенность проверены. Новых пересечений и разрывов не найдено.\nИзменения и метки отменяются одним Ctrl+Z.",count,plan["skipped"],Number(plan["max_deviation_mm"]),Number(plan["budget_mm"]))+guardNotes;
                 if(count==0){status.Text="Допустимых исправлений нет.";AddLog(text);if(Convert.ToBoolean(plan["rejected"]))AddLog("Предложение отклонено: проверка выявила новые замечания или не завершилась.");return;}
                 if(MessageBox.Show(text+"\n\nПрименить исправление?","CorelDXF — исправление коротких сегментов",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes){status.Text="Исправление не применено.";return;}
                 int applied=ApplyShortRepair(result,packet);
@@ -1231,6 +1232,7 @@ namespace CorelDXFAlpha {
                 result["duplicates_moved"]=moved;result["near_duplicates_moved"]=nearMoved;result["trash_moved"]=trash;result["zeros_moved"]=zeroMoved;File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
                 summary.Text="Контуры: "+result["contours"]+" · сегменты: "+result["segments_before"]+" → "+result["segments_after"];
                 AddLog("Результаты проверки: "+json.Serialize(result["issue_counts"]));
+                if(result.ContainsKey("geometry_guard"))foreach(Dictionary<string,object> detail in (IEnumerable)result["geometry_guard"])AddLog("Защита геометрии · "+detail["stage"]+" · слой "+detail["layer"]+" · объекты "+json.Serialize(detail["ids"])+": "+detail["reason"]+". Небезопасное изменение отклонено.");
                 if(result.ContainsKey("suggestions"))foreach(string suggestion in (IEnumerable)result["suggestions"])AddLog("Решение: "+suggestion);
                 if(mode=="check"){
                     try{ShowIssues(result);}

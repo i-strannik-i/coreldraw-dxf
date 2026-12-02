@@ -130,8 +130,9 @@ def publish_local_sources(version):
     """Use the isolated project repository; never stage production documents."""
     if Path(git('rev-parse','--show-toplevel')).resolve()!=PROJECT.resolve():raise ValueError('Wrong local repository')
     allowed={p.relative_to(PROJECT).as_posix() for p in source_files()}
-    staged=set(git('diff','--cached','--name-only').splitlines())
-    dirty=set(git('diff','--name-only').splitlines())
+    # NUL-delimited paths preserve Cyrillic, spaces and Git-quoted filenames.
+    staged=set(filter(None,git('diff','--cached','--name-only','-z').split('\0')))
+    dirty=set(filter(None,git('diff','--name-only','-z').split('\0')))
     if (staged|dirty)-allowed:raise ValueError('Unrelated tracked changes; publication stopped')
     git('fetch','origin','main')
     git('merge-base','--is-ancestor','origin/main','HEAD')

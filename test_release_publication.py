@@ -13,11 +13,14 @@ class ReleasePublicationTests(unittest.TestCase):
             run(work,'switch','-c','main');run(work,'config','user.name','Test');run(work,'config','user.email','test@example.invalid')
             (work/'releases').mkdir();(work/'releases/beta.json').write_text('{}');(work/'source.py').write_text('old')
             run(work,'add','source.py','releases/beta.json');run(work,'commit','-m','Initial');run(work,'push','origin','main')
-            (work/'source.py').write_text('new');(work/'private.cdr').write_bytes(b'production drawing')
-            with patch.object(release,'PROJECT',work),patch.object(release,'source_files',return_value=[work/'source.py']):
+            (work/'source.py').write_text('new');(work/'Правила экспорта.txt').write_text('rules');(work/'private.cdr').write_bytes(b'production drawing')
+            with patch.object(release,'PROJECT',work),patch.object(release,'source_files',return_value=[work/'source.py',work/'Правила экспорта.txt']):
                 sha=release.publish_local_sources('test')
                 self.assertEqual(sha,run(work,'rev-parse','origin/main'))
                 self.assertNotIn('private.cdr',run(work,'ls-files'))
+                (work/'Правила экспорта.txt').write_text('updated rules')
+                sha=release.publish_local_sources('test2')
+                self.assertEqual(sha,run(work,'rev-parse','origin/main'))
                 run(root,'clone','-b','main',str(remote),str(other))
                 run(other,'config','user.name','Test');run(other,'config','user.email','test@example.invalid')
                 info={'version':'test'};(other/'releases/beta.json').write_text(json.dumps(info))

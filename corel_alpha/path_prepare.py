@@ -106,6 +106,7 @@ def join_paths(contours, tolerance, progress=None, isolated=None):
         merged+=len(component)-1;closed+=int(cycle)
         local=bridges[bridge_start:]
         output.append(dict(values[start[0]],segments=segments,closed=cycle,source_ids=sorted(set(ids)),repairable=False,
+                           _guard_keys=sorted({key for index in component for key in values[index].get('_guard_keys',[])}),
                            _join=dict(indices=sorted(component),joined=len(component)-1,closed=int(cycle),
                                       connectors=0,max_connector_mm=0.,max_gap_mm=max(local,default=0.),
                                       max_endpoint_shift_mm=max(local,default=0.)/2)))
