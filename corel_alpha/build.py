@@ -10,7 +10,7 @@ import sys
 import zipfile
 
 root=Path(__file__).resolve().parent;project=root.parent
-VERSION='0.15.9'
+VERSION='0.15.10'
 
 
 def main():

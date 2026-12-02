@@ -104,7 +104,8 @@ class CuttingProfileTests(unittest.TestCase):
         c=square();c['segments'][1][1][0]=[10,1]
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'result_alpha.dxf';target.write_bytes(b'previous')
-            with self.assertRaises(ValueError):self.run_job(folder,[c],warnings_accepted=True)
+            r=self.run_job(folder,[c],warnings_accepted=True)
+            self.assertTrue(r['blocked_export']);self.assertGreater(r['issue_counts']['gap'],0)
             self.assertEqual(target.read_bytes(),b'previous')
 
     def test_source_confirmation_does_not_bypass_new_dxf_warning(self):

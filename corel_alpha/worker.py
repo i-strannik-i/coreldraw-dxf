@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.9'
+VERSION = '0.15.10'
 
 
 def atomic_json(path, value):
@@ -120,25 +120,34 @@ def process(job):
     duplicates=quarantine_plan(checked)
     near=near_duplicate_plan(contours,packet.get('separate_near_duplicates',False))
     debris=trash_plan(contours,packet.get('separate_trash',False))
-    if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count']):
+    from corel_alpha.zero_separation import plan_zeros,without_zeros
+    zeros=plan_zeros(contours)
+    zero_preview=bool(packet.get('preview_zero_repair')) and packet['mode']=='export'
+    if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count'] or (zeros['count'] and not zero_preview)):
         # Preparation precedes diagnostics, so thousands of tiny remnants
         # cannot exhaust the intersection budget before they are relocated.
         response=dict(ok=True,version=VERSION,mode=packet['mode'],contours=len(contours),
                       segments_before=sum(len(c['segments']) for c in contours),
                       segments_after=sum(len(c['segments']) for c in contours),
                       issues=[],issue_counts={},marker_groups=[],marker_tolerance_mm=.1,
-                      quarantine_plan=duplicates,near_duplicate_plan=near,trash_plan=debris,needs_preparation=True,
+                      quarantine_plan=duplicates,near_duplicate_plan=near,trash_plan=debris,zero_plan=zeros,needs_preparation=True,
                       cutting_profile=profile,worker_corel_connected=False)
         atomic_json(job/'result.json',response)
         atomic_json(job/'status.json',dict(state='done',message='Требуется подготовка'))
         return response
     from corel_alpha.path_prepare import checked_join,new_critical,order_paths,without_plan,remaining_join_pairs
     cleanup_preview={}
+    if zero_preview:
+        contours=without_zeros(contours,zeros)
+        checked=[c for c in contours if not excluded_from_check(c)]
     if packet['mode']=='optimize':
         for name,make in (('duplicates',lambda cs:quarantine_plan([c for c in cs if not excluded_from_check(c)])),
                           ('near_duplicates',lambda cs:near_duplicate_plan(cs,packet.get('separate_near_duplicates',False))),
                           ('trash',lambda cs:trash_plan(cs,packet.get('separate_trash',False)))):
             plan=make(contours);cleanup_preview[name]=plan['count'];contours=without_plan(contours,plan)
+        zero_cleanup=plan_zeros(contours)
+        if zero_cleanup['count']:cleanup_preview['zeros']=zero_cleanup['count']
+        contours=without_zeros(contours,zero_cleanup)
         checked=[c for c in contours if not excluded_from_check(c)]
     source_count=len(contours)
     result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
@@ -195,17 +204,31 @@ def process(job):
     response['quarantine_plan']=duplicates
     response['near_duplicate_plan']=near
     response['trash_plan']=debris
+    response['zero_plan']=zeros
+    suggestions=[]
+    if counts.get('short'):
+        suggestions.append('Короткие сегменты: Тест → Исправить выбранное… или Исправить все…. Сначала будет рассчитано безопасное исправление.')
+    if counts.get('intersection') or counts.get('overlap'):
+        suggestions.append('Пересечения и наложения: Тест → выберите замечание для приближения. Форму в этих местах нужно проверить перед изменением.')
+    if counts.get('join_ambiguous') or counts.get('join_validation_rejected') or counts.get('join_backtracking'):
+        suggestions.append('Несоединённые стыки: выберите замечание в Тесте. Плагин укажет причину; соединение с несколькими соседями или возвратом автоматически не выбирается.')
+    response['suggestions']=suggestions
     response['cutting_profile']=profile
     response['optimization_tolerance_mm']=profile['tolerance']
     if packet['mode']=='export':
         # Only the Corel host can relocate original objects. Never publish an
         # export while host-side preparation is still pending.
-        if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count']):
+        if packet.get('prepare_cutting') and (duplicates['count'] or near['count'] or debris['count'] or (zeros['count'] and not zero_preview)):
             response.update(needs_preparation=True,message='Сначала перенесите дубли и мелкие подконтуры, затем повторите экспорт.')
             atomic_json(job/'result.json',response)
             atomic_json(job/'status.json',dict(state='done',message='Требуется подготовка'))
             return response
-        if counts.get('zero') or counts.get('gap'):raise ValueError('Нулевые участки и внутренние разрывы блокируют экспорт. Исправьте их по результатам проверки.')
+        if counts.get('zero') or counts.get('gap') or not contours:
+            response.update(blocked_export=True,message=(
+                f"Экспорт не начат. Нулевых участков: {counts.get('zero',0)}; внутренних разрывов: {counts.get('gap',0)}.\n"
+                "Эти участки не удалось безопасно исправить автоматически. Выберите замечание в списке, чтобы приблизить его. Для нулевых участков преобразуйте объект в редактируемую кривую; разрывы проверьте в режиме редактирования узлов."))
+            atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Нужна проверка отмеченных участков'))
+            return response
         drawing=ezdxf.new('R2010');drawing.header['$INSUNITS']=4;drawing.header['$MEASUREMENT']=1
         model=drawing.modelspace()
         from corel_alpha.film_layers import layout,assign_layer_colors,nearest_aci
@@ -259,7 +282,7 @@ def process(job):
         if extra:
             issues.extend(extra);response['issue_counts']=dict(Counter(i['kind'] for i in issues))
             response['marker_groups']=group_markers(issues,.1)
-        needs_review=bool(issues or packet.get('excluded_objects') or remaining or optimization_rejected)
+        needs_review=bool(issues or packet.get('excluded_objects') or remaining or optimization_rejected or (zero_preview and zeros['count']))
         legacy_accepted=(not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
         if needs_review and not legacy_accepted:
             titles={'intersection':'Пересечения','overlap':'Наложения','duplicate':'Дубли','short':'Короткие сегменты','open':'Открытые контуры','spike':'Возвраты','join_backtracking':'Стык с возвратом','join_different_color':'Стыки разных цветов','join_different_style':'Разное оформление','join_ambiguous':'Неоднозначные стыки','join_validation_rejected':'Стыки не прошли проверку'}
@@ -268,8 +291,11 @@ def process(job):
             response.update(needs_confirmation=True,confirmation_stage='review',message=(
                 f"Проверка завершена. Контуров: {len(contours)}; исключено объектов: {len(packet.get('excluded_objects',[]))}.\n"
                 f"Соединений: {join_report.get('joined',0)}; замыканий: {join_report.get('closed',0)}; оставшихся близких стыков: {len(remaining)}.\n"
-                f"Сегменты: {before} → {after}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"
-                f"Замечания исходной геометрии и DXF: {notes}.\n\nСохранить DXF с этими замечаниями?"))
+                f"Сегменты: {before} → {after}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
+                (f"Найдено нулевых сегментов: {zeros['count']}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.\n\n" if zero_preview and zeros['count'] else "")+
+                f"Остальные замечания исходной геометрии и DXF: {notes}.\n\n"+
+                ('Что можно сделать:\n'+'\n'.join(suggestions)+'\n\n' if suggestions else '')+
+                ("Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Требуется одно подтверждение'))
             return response

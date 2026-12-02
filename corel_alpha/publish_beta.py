@@ -135,8 +135,11 @@ def verify_public_release(info):
 
 def publish_release(gh,info,installer,commit):
     tag='v'+info['version']
+    notes=(PROJECT/'RELEASE_NOTES.md').read_text(encoding='utf-8')
+    section=notes.split('## '+info['version']+' beta',1)
+    if len(section)!=2:raise ValueError('Release notes missing for version')
     body='CorelDXF Beta '+info['version']+' — встроенная панель CorelDRAW 2024–2026 x64.\n\n'
-    body+='Изменения после 0.13.1:\n- Профили плоттера, лазера и фрезеровки; соединение концов и порядок резки.\n- Перенос дублей, почти дублей и мусора на технические слои.\n- Повторная проверка записанного DXF и уточнение проблемных кривых.\n- Защита от самопересечений при объединении путей.\n- Восстановление исходного документа после рабочей копии.\n- Понятные пояснения по настройкам слоёв только в статусе.\n\n'
+    body+=section[1].split('\n## ',1)[0].strip()+'\n\n'
     body+='Проверено в CorelDRAW 2026 на локальных копиях чертежей. CorelDRAW 2024/2025 требуют отдельной живой проверки.\nУстановка после закрытия CorelDRAW; предыдущая установка сохраняется в резервной копии.'
     try:release=gh.request(API+'/releases/tags/'+tag)
     except urllib.error.HTTPError as error:

@@ -119,6 +119,20 @@ public class NativeRelocationTest {
             if(scenario=="locked"||scenario=="repairlocked")shapes[1].Locked=true;
             if(scenario=="stale"||scenario=="repairstale")shapes[1].Curve.SubPaths[0].Segments[0].StartNode.PositionX+=1;
             var panel=new AlphaPanel(app);Set(panel,"checkedDocument",app.ActiveDocument);Set(panel,"checkedPage",1);Set(panel,"checkedScale",1.0);
+            if(scenario=="zeros"){
+                string job=Path.Combine(Path.GetDirectoryName(args[0]),"zero-job");Directory.CreateDirectory(job);Set(panel,"job",job);
+                var method=typeof(AlphaPanel).GetMethod("SeparateZeros",BindingFlags.Instance|BindingFlags.NonPublic);
+                int separated=(int)method.Invoke(panel,new object[]{result,packet});
+                Require(separated==2,"Wrong zero count");
+                Require(shapes[1].Curve.SubPaths.Count==2,"Unchanged compound path was lost");
+                Require(shapes[1].Curve.SubPaths[0].Segments.Count==4,"Zero was not removed from large contour");
+                Require(shapes[1].Layer.Name=="CUT_OUT","Working shape moved");
+                Require(shapes[2].Layer.Name.StartsWith("_DXF_ZERO__"),"Whole zero object was not relocated");
+                Require(page.Created.All(l=>!l.Printable),"Zero layer can export");
+                Require(page.Created.SelectMany(l=>l.Shapes).Any(m=>m.Name!=null&&m.Name.StartsWith("DXF_ZERO_V1|")),"Zero marker metadata missing");
+                Require(File.Exists(Path.Combine(job,"zero-separation.json")),"Zero archive missing");
+                Console.WriteLine("PASS zeros");return 0;
+            }
             if(scenario=="emptymessage"){
                 var method=typeof(AlphaPanel).GetMethod("EmptyCaptureMessage",BindingFlags.Instance|BindingFlags.NonPublic);
                 var cut=new FakeLayer {Name="CUT_OUT",Printable=false};var info=new FakeLayer {Name="INFO",Printable=false};
