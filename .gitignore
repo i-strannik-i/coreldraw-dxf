@@ -12,3 +12,13 @@ corel_export/CorelDXF-latest.json
 # Generated application bundles
 /build/
 /dist/
+
+corel_alpha/build/
+corel_alpha/dist/
+corel_alpha/*.json
+*.cdr
+*.dxf
+*.docx
+*.odt
+*.pdf
+docs/

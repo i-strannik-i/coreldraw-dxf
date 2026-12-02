@@ -43,8 +43,9 @@ class NativeQuarantineTests(unittest.TestCase):
             zero_contours=[z,square(2,1,30),dict(id=2,layer='CUT_OUT',closed=False,segments=[['L',[[20,0]]*4]])]
             data=dict(packet=dict(contours=zero_contours,source='test.cdr'),result=dict(zero_plan=plan_zeros(zero_contours)))
             packet=temp/'input-zero.json';packet.write_text(json.dumps(data),encoding='utf-8')
-            cp=subprocess.run([str(exe),str(packet),'zeros'],capture_output=True,text=True,timeout=30)
-            self.assertEqual(cp.returncode,0,cp.stdout+cp.stderr)
+            for scenario in ('zeros','zerosstale','zeroswrongdoc'):
+                cp=subprocess.run([str(exe),str(packet),scenario],capture_output=True,text=True,timeout=30)
+                self.assertEqual(cp.returncode,0,cp.stdout+cp.stderr)
             near=[square(10,1),square(10,1,.1),square(10,2,.15)]
             data=dict(packet=dict(contours=near),result=dict(near_duplicate_plan=near_duplicate_plan(near,True)))
             packet.write_text(json.dumps(data),encoding='utf-8')

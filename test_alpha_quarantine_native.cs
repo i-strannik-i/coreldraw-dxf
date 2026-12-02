@@ -14,6 +14,7 @@ public class FakeStory {public double Size;}
 public class FakeText {public FakeStory Story=new FakeStory();}
 public class FakeOutline {public double Width;public FakeColor Color=new FakeColor();}
 public class FakeLayer {
+    public bool Deleted=false;public void Delete(){Deleted=true;}public void Activate(){}
     public string Name;public bool Editable=true,Printable=true,Visible=true,OverrideColor=false;
     public List<FakeShape> Shapes=new List<FakeShape>();
     public FakeShape CreateRectangle2(double x,double y,double w,double h){var shape=new FakeShape {Layer=this,LeftX=x,BottomY=y,SizeWidth=w,SizeHeight=h};Shapes.Add(shape);return shape;}
@@ -119,7 +120,7 @@ public class NativeRelocationTest {
             if(scenario=="locked"||scenario=="repairlocked")shapes[1].Locked=true;
             if(scenario=="stale"||scenario=="repairstale")shapes[1].Curve.SubPaths[0].Segments[0].StartNode.PositionX+=1;
             var panel=new AlphaPanel(app);Set(panel,"checkedDocument",app.ActiveDocument);Set(panel,"checkedPage",1);Set(panel,"checkedScale",1.0);
-            if(scenario=="zeros"){
+            if(scenario.StartsWith("zeros")){
                 string job=Path.Combine(Path.GetDirectoryName(args[0]),"zero-job");Directory.CreateDirectory(job);Set(panel,"job",job);
                 var method=typeof(AlphaPanel).GetMethod("SeparateZeros",BindingFlags.Instance|BindingFlags.NonPublic);
                 int separated=(int)method.Invoke(panel,new object[]{result,packet});
@@ -131,6 +132,23 @@ public class NativeRelocationTest {
                 Require(page.Created.All(l=>!l.Printable),"Zero layer can export");
                 Require(page.Created.SelectMany(l=>l.Shapes).Any(m=>m.Name!=null&&m.Name.StartsWith("DXF_ZERO_V1|")),"Zero marker metadata missing");
                 Require(File.Exists(Path.Combine(job,"zero-separation.json")),"Zero archive missing");
+                var undo=typeof(AlphaPanel).GetMethod("RestoreZeroRepair",BindingFlags.Instance|BindingFlags.NonPublic);
+                if(scenario=="zerosstale"){
+                    shapes[1].Curve.SubPaths[0].Segments[0].StartNode.PositionX+=.5;
+                    bool denied=false;try{undo.Invoke(panel,null);}catch(TargetInvocationException ex){denied=ex.InnerException is UserActionRequiredException;}
+                    Require(denied&&!page.Created.Any(l=>l.Deleted),"Changed source was overwritten");
+                }else if(scenario=="zeroswrongdoc"){
+                    app.ActiveDocument=new FakeDocument();bool denied=false;try{undo.Invoke(panel,null);}catch(TargetInvocationException ex){denied=ex.InnerException is UserActionRequiredException;}
+                    Require(denied&&!page.Created.Any(l=>l.Deleted),"Wrong document was changed");
+                }else{
+                    // A change elsewhere must survive this targeted restoration.
+                    var unrelated=new FakeShape {Name="User edit"};page.Shapes.Add(unrelated);
+                    undo.Invoke(panel,null);
+                    Require(shapes[1].Curve.SubPaths[0].Segments.Count==5,"Zero segment not restored");
+                    Require(shapes[2].Layer.Name=="CUT_OUT","Whole zero object not restored");
+                    Require(page.Created.All(l=>l.Deleted),"Technical archive not removed after restoration");
+                    Require(page.Shapes.Contains(unrelated),"Unrelated user edit was undone");
+                }
                 Console.WriteLine("PASS zeros");return 0;
             }
             if(scenario=="emptymessage"){

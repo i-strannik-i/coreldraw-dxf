@@ -19,13 +19,17 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.10";
+        const string Version="0.15.11";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
         CheckBox selected,optimized;
         Button export,check,preview,cancel,mail,clearMarks;
-        Button updates,repair,repairAll;
+        Button updates,repair,repairAll,technicalLayers,undoRepair;
+        object repairedDocument;
+        int repairedPage;
+        List<object[]> zeroRestore=new List<object[]>();
+        List<object[]> zeroArchives=new List<object[]>();
         Window helpWindow;
         TextBlock updateStatus;
         bool checkingUpdates,startedUpdateCheck;
@@ -100,6 +104,11 @@ namespace CorelDXFAlpha {
             repair=CellButton(repairRow,0,"Исправить выбранное…",()=>StartOnCorelThread(()=>RepairShort(true)));
             repairAll=CellButton(repairRow,1,"Исправить все…",()=>StartOnCorelThread(()=>RepairShort(false)));
             repair.ToolTip=repairAll.ToolTip="Предварительный расчёт исправления сегментов короче 0,01 мм с подтверждением.";
+            var actions=new Grid();actions.ColumnDefinitions.Add(new ColumnDefinition());actions.ColumnDefinitions.Add(new ColumnDefinition());top.Children.Add(actions);
+            technicalLayers=CellButton(actions,0,"Технические слои…",()=>StartOnCorelThread(ShowTechnicalLayers));
+            technicalLayers.ToolTip="Список технических слоёв текущей страницы: показать объект или метку и перейти на слой.";
+            undoRepair=CellButton(actions,1,"Вернуть нулевые",()=>StartOnCorelThread(RestoreZeroRepair));undoRepair.IsEnabled=false;
+            undoRepair.ToolTip="Восстановить последнее отделение нулевых участков. Другие изменения не отменяются; DXF нужно экспортировать заново.";
             status=new TextBlock {Text="Готово. Откройте чертёж в CorelDRAW.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,8)};top.Children.Add(status);
             summary=new TextBlock {Text="",TextWrapping=TextWrapping.Wrap};top.Children.Add(summary);
             var results=new Grid();Grid.SetRow(results,1);root.Children.Add(results);
@@ -285,7 +294,7 @@ namespace CorelDXFAlpha {
             }
             Clipboard.SetText(text);AddLog("Журнал скопирован в буфер обмена.");
         }
-        void Busy(bool value){busy=value;export.IsEnabled=check.IsEnabled=preview.IsEnabled=selected.IsEnabled=optimized.IsEnabled=clearMarks.IsEnabled=cuttingProfile.IsEnabled=separateTrash.IsEnabled=separateNear.IsEnabled=repair.IsEnabled=repairAll.IsEnabled=joinEnabled.IsEnabled=routeEnabled.IsEnabled=joinTolerance.IsEnabled=!value;issueList.IsEnabled=!value;cancel.IsEnabled=value;}
+        void Busy(bool value){busy=value;export.IsEnabled=check.IsEnabled=preview.IsEnabled=selected.IsEnabled=optimized.IsEnabled=clearMarks.IsEnabled=cuttingProfile.IsEnabled=separateTrash.IsEnabled=separateNear.IsEnabled=repair.IsEnabled=repairAll.IsEnabled=joinEnabled.IsEnabled=routeEnabled.IsEnabled=joinTolerance.IsEnabled=!value;issueList.IsEnabled=!value;cancel.IsEnabled=value;technicalLayers.IsEnabled=!value;undoRepair.IsEnabled=!value&&zeroRestore.Count>0;}
         void Failure(Exception error) {
             if(error is UserActionRequiredException) {
                 Busy(false);status.Text=error.Message;mail.IsEnabled=false;
@@ -863,6 +872,79 @@ namespace CorelDXFAlpha {
             finally{app.EventsEnabled=events;}
             return count;
         }
+        string CurveStamp(dynamic shape) {
+            var paths=new List<object>();
+            foreach(dynamic path in shape.Curve.SubPaths)paths.Add(new object[]{(bool)path.Closed,Decode(path,1.0)});
+            return json.Serialize(paths);
+        }
+        string LayerStamp(dynamic layer) {
+            var values=new List<string>();foreach(dynamic s in layer.Shapes)values.Add(s.StaticID+"|"+s.Name+"|"+Number(s.LeftX).ToString("R",CultureInfo.InvariantCulture)+"|"+Number(s.BottomY).ToString("R",CultureInfo.InvariantCulture)+"|"+Number(s.SizeWidth).ToString("R",CultureInfo.InvariantCulture)+"|"+Number(s.SizeHeight).ToString("R",CultureInfo.InvariantCulture));
+            values.Sort(StringComparer.Ordinal);return String.Join("\n",values);
+        }
+        void RestoreZeroRepair() {
+            if(busy||zeroRestore.Count==0)return;
+            dynamic doc=repairedDocument;
+            if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=repairedPage)
+                throw new UserActionRequiredException("Вернитесь в документ и на страницу, где были отделены нулевые участки.");
+            foreach(var item in zeroRestore){dynamic shape=item[0];
+                if(!((dynamic)item[2]).Editable)throw new UserActionRequiredException("Разблокируйте исходный слой перед возвратом.");
+                if(CurveStamp(shape)!=(string)item[3]||(string)shape.Layer.Name!=(string)item[4]||(bool)shape.Locked)
+                    throw new UserActionRequiredException("Исправленный объект уже изменён или заблокирован. Автоматический возврат остановлен, чтобы сохранить ваши правки. Используйте историю отмен CorelDRAW.");
+            }
+            foreach(var item in zeroArchives)if(LayerStamp(item[0])!=(string)item[1])
+                throw new UserActionRequiredException("Содержимое технического слоя изменено. Автоматический возврат остановлен; используйте историю отмен CorelDRAW.");
+            bool changed=false;doc.BeginCommandGroup("Восстановить нулевые участки CorelDXF");
+            try {
+                foreach(var item in zeroArchives){changed=true;((dynamic)item[0]).Editable=true;}
+                foreach(var item in zeroRestore){dynamic shape=item[0];dynamic original=item[2];
+                    if(!(bool)original.Editable)throw new UserActionRequiredException("Разблокируйте исходный слой перед возвратом.");
+                    shape.MoveToLayer(original);changed=true;shape.Curve.CopyAssign(item[1]);
+                    if(CurveStamp(shape)!=(string)item[5])throw new InvalidOperationException("Corel не подтвердил восстановление кривой. Возврат отменён.");
+                }
+                foreach(var item in zeroArchives)((dynamic)item[0]).Delete();
+                doc.EndCommandGroup();
+            }catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
+            zeroRestore.Clear();zeroArchives.Clear();undoRepair.IsEnabled=false;
+            status.Text="Нулевые участки восстановлены. Другие правки сохранены. Существующий DXF не изменён — повторите экспорт.";
+        }
+        void ShowTechnicalLayers() {
+            if(busy)return;
+            if(app==null)app=Marshal.GetActiveObject("CorelDRAW.Application");
+            dynamic doc=app.ActiveDocument;int page=(int)doc.ActivePage.Index;
+            var layers=new List<object>();
+            var window=new Window {Title="CorelDXF — технические слои",Width=600,Height=380,MinWidth=440,Topmost=true};
+            var body=new DockPanel {Margin=new Thickness(12)};window.Content=body;
+            var caption=new TextBlock {Text=(string)doc.Name+" · страница "+page+". Выберите слой. Непечатные слои исключены из DXF.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)};
+            DockPanel.SetDock(caption,Dock.Top);body.Children.Add(caption);
+            var buttons=new StackPanel {Orientation=Orientation.Horizontal};DockPanel.SetDock(buttons,Dock.Bottom);body.Children.Add(buttons);
+            var list=new ListBox();body.Children.Add(list);
+            foreach(dynamic layer in doc.ActivePage.Layers)if(IsTechnical((string)layer.Name)){
+                layers.Add(layer);list.Items.Add((string)layer.Name+" · объектов: "+layer.Shapes.Count);
+            }
+            if(layers.Count==0){status.Text="В "+doc.Name+" на странице "+page+" технических слоёв нет. Они создаются в том документе, где применено исправление.";return;}
+            list.SelectedIndex=0;
+            Action<bool> show=activate=>{
+                try{
+                    if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=page)throw new UserActionRequiredException("Вернитесь к странице, для которой открыт список слоёв.");
+                    if(list.SelectedIndex<0)return;dynamic layer=layers[list.SelectedIndex];
+                    if(activate)layer.Activate();
+                    if((int)layer.Shapes.Count>0){dynamic shape=layer.Shapes[1];foreach(dynamic candidate in layer.Shapes)if((int)candidate.Type==2&&((string)candidate.Name??"").StartsWith("DXF_ZERO_V1|")){shape=candidate;break;}double x=Number(shape.LeftX)+Number(shape.SizeWidth)/2,y=Number(shape.BottomY)+Number(shape.SizeHeight)/2;
+                        string name=(string)shape.Name;
+                        if(name!=null&&name.StartsWith("DXF_ZERO_V1|")){
+                            var parts=new Dictionary<string,string>();foreach(string part in name.Split('|')){int eq=part.IndexOf('=');if(eq>0)parts[part.Substring(0,eq)]=part.Substring(eq+1);}
+                            double scale=Number(app.ConvertUnits(1,doc.Unit,3));if(parts.ContainsKey("x")&&parts.ContainsKey("y")){x=Double.Parse(parts["x"],CultureInfo.InvariantCulture)/scale;y=Double.Parse(parts["y"],CultureInfo.InvariantCulture)/scale;}
+                            int id=parts.ContainsKey("id")?Int32.Parse(parts["id"]):0;var refs=new Dictionary<int,object>();FindShapes(doc.ActivePage.Shapes,refs);
+                            if(refs.ContainsKey(id)&&!activate){dynamic range=app.CreateShapeRange();range.Add(refs[id]);range.CreateSelection();}
+                        }
+                        double size=Math.Max(20/Number(app.ConvertUnits(1,doc.Unit,3)),Math.Max(Number(shape.SizeWidth),Number(shape.SizeHeight))*1.3);
+                        doc.ActiveWindow.ActiveView.SetViewArea(x-size/2,y-size/2,size,size);
+                    }
+                    status.Text="Показан слой "+layer.Name+" в "+doc.Name+". Печать и блокировка слоя не менялись.";window.Close();
+                }catch(Exception ex){caption.Text="Не удалось показать объект или слой. Он мог быть удалён или изменён. Закройте список и откройте его заново.";if(job!=null)File.WriteAllText(Path.Combine(job,"navigation-error.txt"),ex.ToString());}
+            };
+            Button(buttons,"Показать объект / метку",()=>show(false));Button(buttons,"Перейти на слой",()=>show(true));Button(buttons,"Закрыть",()=>window.Close());
+            window.ShowDialog();
+        }
         bool OfferZeroRepair(int count) {
             return MessageBox.Show("Найдено нулевых сегментов: "+count+".\n\nМожно отделить их на непечатный технический слой _DXF_ZERO__ и поставить метки. Остальные сегменты и замкнутость контуров сохранятся. Исправление отменяется Ctrl+Z.\n\nИсправить и продолжить?","CorelDXF — найдено безопасное исправление",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;
         }
@@ -907,10 +989,13 @@ namespace CorelDXFAlpha {
                 if(pi!=expected[id].Count)throw new InvalidOperationException("Число подконтуров изменилось.");
                 curves[id]=curve;desired[id]=want;
             }
+            object activeLayer=null;try{activeLayer=doc.ActiveLayer;}catch{}
             var selection=new HashSet<int>();foreach(dynamic shape in app.ActiveSelectionRange)selection.Add((int)shape.StaticID);
+            var restore=new List<object[]>();
+            foreach(var entry in curves){dynamic shape=refs[entry.Key];dynamic original=app.CreateCurve(doc);foreach(dynamic path in shape.Curve.SubPaths)original.AppendCurve(path.GetCopy());restore.Add(new object[]{shape,original,shape.Layer,null,null,CurveStamp(shape)});}
+            var layers=new Dictionary<string,object>();
             bool changed=false,events=(bool)app.EventsEnabled;app.EventsEnabled=false;doc.BeginCommandGroup("Отделить нулевые участки CorelDXF");
             try {
-                var layers=new Dictionary<string,object>();
                 foreach(var entry in curves) {
                     dynamic shape=refs[entry.Key];string name=(string)shape.Layer.Name;
                     if(!layers.ContainsKey(name)){dynamic target=doc.ActivePage.CreateLayer("_DXF_ZERO__"+name+"__"+Guid.NewGuid().ToString("N").Substring(0,8));changed=true;target.Printable=false;layers[name]=target;}
@@ -931,14 +1016,18 @@ namespace CorelDXFAlpha {
                     dynamic layer=layers[(string)detail["layer"]];var point=(IList)detail["point"];
                     var record=new Dictionary<string,object>{{"left",Number(point[0])/checkedScale},{"bottom",Number(point[1])/checkedScale},{"width",0.0},{"height",0.0}};
                     DrawUnsupportedMarker(layer,record,++number,checkedScale);
-                    string tag=String.Format(CultureInfo.InvariantCulture,"DXF_ZERO_V1|id={0}|path={1}|segment={2}|kind={3}|closed={4}|x={5:R}|y={6:R}",detail["id"],detail["subpath"],detail["segment"],detail["kind"],detail["closed"],Number(point[0]),Number(point[1]));
+                    string tag=String.Format(CultureInfo.InvariantCulture,"DXF_ZERO_V1|id={0}|p={1}|s={2}|{3}|c={4}",detail["id"],detail["subpath"],detail["segment"],detail["kind"],Convert.ToBoolean(detail["closed"])?1:0);
                     foreach(dynamic marker in layer.Shapes)if((string)marker.Name=="DXF_UNSUPPORTED_MARKER_V2")marker.Name=tag;
                 }
                 foreach(dynamic layer in layers.Values)layer.Editable=false;
                 File.WriteAllText(Path.Combine(job,"zero-separation.json"),json.Serialize(new Dictionary<string,object>{{"source",packet["source"]},{"details",plan["details"]}}));
                 doc.EndCommandGroup();
             }catch{doc.EndCommandGroup();if(changed)doc.Undo();throw;}
-            finally{app.EventsEnabled=events;RestoreSourceSelection(doc,selection);}
+            finally{app.EventsEnabled=events;RestoreSourceSelection(doc,selection);if(activeLayer!=null)try{((dynamic)activeLayer).Activate();}catch{}}
+            foreach(var item in restore){item[3]=CurveStamp(item[0]);item[4]=(string)((dynamic)item[0]).Layer.Name;}
+            zeroRestore=restore;zeroArchives=new List<object[]>();
+            foreach(dynamic layer in layers.Values)zeroArchives.Add(new object[]{layer,LayerStamp(layer)});
+            repairedDocument=doc;repairedPage=(int)doc.ActivePage.Index;undoRepair.IsEnabled=!busy;
             AddLog("Нулевых участков отделено: "+count+". Координаты и указатели сохранены на непечатных слоях _DXF_ZERO__. Остальная геометрия сохранена; Ctrl+Z отменяет перенос.");
             return count;
         }

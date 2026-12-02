@@ -1,9 +1,32 @@
-import hashlib,json,tempfile,unittest
+import hashlib,json,tempfile,unittest,subprocess
 from pathlib import Path
 from unittest.mock import patch
 from corel_alpha import publish_beta as release
 
 class ReleasePublicationTests(unittest.TestCase):
+    def test_local_commits_push_and_channel_fast_forward_exclude_private_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);remote=root/'remote.git';work=root/'work';other=root/'other'
+            def run(folder,*args):
+                return subprocess.run(['git',*args],cwd=folder,capture_output=True,text=True,check=True).stdout.strip()
+            run(root,'init','--bare',str(remote));run(root,'clone',str(remote),str(work))
+            run(work,'switch','-c','main');run(work,'config','user.name','Test');run(work,'config','user.email','test@example.invalid')
+            (work/'releases').mkdir();(work/'releases/beta.json').write_text('{}');(work/'source.py').write_text('old')
+            run(work,'add','source.py','releases/beta.json');run(work,'commit','-m','Initial');run(work,'push','origin','main')
+            (work/'source.py').write_text('new');(work/'private.cdr').write_bytes(b'production drawing')
+            with patch.object(release,'PROJECT',work),patch.object(release,'source_files',return_value=[work/'source.py']):
+                sha=release.publish_local_sources('test')
+                self.assertEqual(sha,run(work,'rev-parse','origin/main'))
+                self.assertNotIn('private.cdr',run(work,'ls-files'))
+                run(root,'clone','-b','main',str(remote),str(other))
+                run(other,'config','user.name','Test');run(other,'config','user.email','test@example.invalid')
+                info={'version':'test'};(other/'releases/beta.json').write_text(json.dumps(info))
+                run(other,'add','releases/beta.json');run(other,'commit','-m','Channel');run(other,'push','origin','main')
+                (work/'releases/beta.json').write_text(json.dumps(info))
+                release.sync_local_channel(info)
+                self.assertEqual(run(work,'rev-parse','HEAD'),run(work,'rev-parse','origin/main'))
+                self.assertEqual(run(work,'diff','--name-only'),'')
+                self.assertEqual((work/'private.cdr').read_bytes(),b'production drawing')
     def package(self,folder,version='1.2.3'):
         data=b'verified installer';p=folder/('SetupCorelDXF-'+version+'.exe');p.write_bytes(data)
         info=dict(product='CorelDXF',channel='beta',version=version,file=p.name,size=len(data),sha256=hashlib.sha256(data).hexdigest(),corel_majors=[25,26,27])
