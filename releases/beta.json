@@ -1,11 +1,11 @@
 {
   "product": "CorelDXF",
-  "version": "0.15.10",
+  "version": "0.15.11",
   "channel": "beta",
   "architecture": "native-panel",
-  "file": "SetupCorelDXF-0.15.10.exe",
-  "size": 40748818,
-  "sha256": "d7e09b634a691e803f5f4efa01a0f4a4a621e08ad25dc9ef4fe6a950d838619b",
+  "file": "SetupCorelDXF-0.15.11.exe",
+  "size": 40760343,
+  "sha256": "4a5fcea1411d48ed0feba5d23faed0b3faf54787f5ac1ccf1c681b13bc888bdd",
   "corel_majors": [
     25,
     26,
