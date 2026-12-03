@@ -22,3 +22,5 @@ corel_alpha/*.json
 *.odt
 *.pdf
 docs/
+
+corel_alpha/local_regression/
