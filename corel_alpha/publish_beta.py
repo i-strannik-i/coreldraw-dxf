@@ -158,7 +158,7 @@ def sync_local_channel(info):
 
 def verify_stabilization(info,folder=None):
     from corel_alpha.stabilize import runtime_digest,digest
-    from corel_alpha.aspire_check import model_digest,compare_roundtrip
+    from corel_alpha.aspire_check import model_digest,compare_roundtrip,layer_inventory
     folder=Path(folder) if folder is not None else ROOT/'build/stabilization'
     report=json.loads((folder/'report.json').read_text(encoding='utf-8'))
     required={'ark','aluminum','snowman','curl','ark_layout'}
@@ -184,7 +184,14 @@ def verify_stabilization(info,folder=None):
             raise ValueError('Aspire verification does not match the current DXF: '+name)
         if imported and (a.get('imported_dxf_sha256')!=digest(imported) or model_digest(imported)!=model_digest(c['dxf'])):
             raise ValueError('Aspire imported a different geometry or order: '+name)
-        if a.get('closed')!=c['closed'] or a.get('open')!=c['open']:
+        expected=layer_inventory(c['dxf']);checks={v['layer']:v for v in a.get('layer_checks',[])}
+        if set(checks)!=set(expected):raise ValueError('Aspire requires an isolated check of every working layer: '+name)
+        normalize=lambda s:s.upper().replace(',','_')
+        actual={normalize(k):v for k,v in layer_inventory(a['roundtrip_dxf'] if a.get('roundtrip_dxf') else c['dxf']).items()}
+        for layer,v in checks.items():
+            if v.get('active_layer')!=layer or not v.get('only_layer_selected') or not v.get('focused') or any(v.get(k)!=actual[normalize(layer)][k] for k in ('closed','open')):
+                raise ValueError('Aspire active layer / isolated selection / counts not verified: '+name+' / '+layer)
+        if a.get('closed')!=sum(v['closed'] for v in expected.values()) or a.get('open')!=sum(v['open'] for v in expected.values()):
             if not a.get('roundtrip_dxf'):raise ValueError('Unexplained Aspire contour-count change: '+name)
             proof=compare_roundtrip(c['dxf'],a['roundtrip_dxf'])
             if proof['imported_closed']!=a.get('closed') or proof['imported_open']!=a.get('open'):

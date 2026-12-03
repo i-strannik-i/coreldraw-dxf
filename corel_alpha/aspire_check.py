@@ -4,6 +4,14 @@ import hashlib,json,math
 import ezdxf
 
 def entities(path):return list(ezdxf.readfile(path).modelspace())
+def layer_inventory(path):
+    result={}
+    for e in entities(path):
+        if e.dxf.layer.strip().upper() in ('INFO','#'):continue
+        closed=bool(e.closed) if e.dxftype()=='LWPOLYLINE' else bool(e.is_closed) if e.dxftype()=='POLYLINE' else None
+        if closed is None:raise ValueError('Unsupported native export entity')
+        row=result.setdefault(e.dxf.layer,dict(closed=0,open=0));row['closed' if closed else 'open']+=1
+    return result
 def model_digest(path):
     doc=ezdxf.readfile(path);rows=[]
     for e in doc.modelspace():
@@ -13,6 +21,7 @@ def model_digest(path):
 def read_spans(path):
     groups=defaultdict(list);closed=opened=0;names={}
     for e in entities(path):
+        if e.dxf.layer.strip().upper() in ('INFO','#'):continue
         layer=e.dxf.layer.upper().replace(',','_')
         previous=names.setdefault(layer,e.dxf.layer)
         if previous!=e.dxf.layer:raise ValueError('Layer normalization collision')

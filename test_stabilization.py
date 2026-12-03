@@ -61,9 +61,12 @@ class StabilizationTests(unittest.TestCase):
             fixtures=root/'local_regression';fixtures.mkdir();(fixtures/'manifest.json').write_text('{}')
             cases=[];seen=[]
             for name in ['ark','aluminum','snowman','curl','ark_layout']:
-                d=out/(name+'.dxf');d.write_bytes(b'checked DXF')
+                import ezdxf
+                d=out/(name+'.dxf');doc=ezdxf.new();m=doc.modelspace()
+                for x in (0,10):m.add_lwpolyline([(x,0),(x+1,0),(x+1,1)],close=True,dxfattribs={'layer':'CUT_OUT'})
+                doc.saveas(d)
                 cases.append(dict(name=name,status='passed',route_geometry_identical=True,postcheck_complete=True,route_check={'stable_baseline_verified':True},dxf=str(d),closed=2,open=0))
-                seen.append(dict(name=name,dxf_sha256=digest(d),closed=2,open=0,dimensions_checked=True,visual_checked=True))
+                seen.append(dict(name=name,dxf_sha256=digest(d),closed=2,open=0,dimensions_checked=True,visual_checked=True,layer_checks=[dict(layer='CUT_OUT',active_layer='CUT_OUT',only_layer_selected=True,focused=True,closed=2,open=0)]))
             report=dict(status='passed',version='test',runtime_sha256='runtime',installer_sha256='installer',automatic_tests={'passed':True},fixture_manifest_sha256=digest(fixtures/'manifest.json'),cases=cases)
             (out/'report.json').write_text(json.dumps(report));(out/'aspire-verification.json').write_text(json.dumps(dict(status='passed',version='test',cases=seen)))
             with patch.object(publish_beta,'ROOT',root),patch('corel_alpha.stabilize.runtime_digest',return_value='runtime'):
@@ -71,5 +74,15 @@ class StabilizationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'changed'):publish_beta.verify_stabilization(dict(version='test',sha256='changed'),out)
                 (out/'ark.dxf').write_bytes(b'new unverified DXF')
                 with self.assertRaisesRegex(ValueError,'Aspire'):publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
+    def test_information_layers_do_not_enter_native_geometry_checks(self):
+        import ezdxf
+        from corel_alpha.aspire_check import layer_inventory,compare_roundtrip
+        with tempfile.TemporaryDirectory() as tmp:
+            a,b=Path(tmp)/'a.dxf',Path(tmp)/'b.dxf';d=ezdxf.new();m=d.modelspace()
+            m.add_lwpolyline([(0,0),(1,0)],dxfattribs={'layer':'CUT_OUT'});d.saveas(b)
+            for layer in ('INFO','#'):m.add_lwpolyline([(0,0),(2,0)],dxfattribs={'layer':layer})
+            d.saveas(a)
+            self.assertEqual(layer_inventory(a),{'CUT_OUT':dict(closed=0,open=1)})
+            self.assertTrue(compare_roundtrip(a,b)['passed'])
 
 if __name__=='__main__':unittest.main()
