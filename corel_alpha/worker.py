@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.14'
+VERSION = '0.15.15'
 
 
 def atomic_json(path, value):
@@ -108,17 +108,22 @@ def process(job):
         elif not target.stem.endswith('_alpha') or target.suffix.lower()!='.dxf':
             raise ValueError('Альфа сохраняет только *_alpha.dxf')
         if target.resolve()==(job/'drawing.dxf').resolve():raise ValueError('DXF совпадает с временным файлом обработки')
-    last_progress=[0.]
+    last_progress=[0.,None]
+    current_phase=['duplicates']
     def progress(label, **details):
         if (job/'cancel').exists():raise InterruptedError('Операция отменена. DXF не изменён.')
         now=time.monotonic()
-        if now-last_progress[0]<.1:return
-        last_progress[0]=now
+        phase=details.pop('phase',current_phase[0]);current_phase[0]=phase
+        if now-last_progress[0]<.1 and phase==last_progress[1]:return
+        last_progress[:]=[now,phase]
+        details['phase']=phase
         atomic_json(job/'status.json',dict(state='working',message=label,details=details))
-    progress('Проверка исходной геометрии')
+    progress('Поиск точных дублей',phase='duplicates')
     checked=[c for c in contours if not excluded_from_check(c)]
     duplicates=quarantine_plan(checked)
+    progress('Поиск почти дублей',phase='near')
     near=near_duplicate_plan(contours,packet.get('separate_near_duplicates',False))
+    progress('Сепарация мусора < 1,0 мм',phase='trash')
     debris=trash_plan(contours,packet.get('separate_trash',False))
     from corel_alpha.zero_separation import plan_zeros,without_zeros
     zeros=plan_zeros(contours)
@@ -153,6 +158,7 @@ def process(job):
     contours=identify(contours);checked=[c for c in contours if not excluded_from_check(c)]
     guard_report=[]
     source_count=len(contours)
+    progress('Проверка исходной геометрии',phase='geometry')
     result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
     issues=result['issues'];counts=dict(Counter(i['kind'] for i in issues))
     if not result['complete']:raise InterruptedError('Проверка отменена')
@@ -175,9 +181,10 @@ def process(job):
             for c in contours:
                 if restored_keys.intersection(c['_guard_keys']) and '_join' not in c:c['_join_rejected']=True
         if join_report['joined'] or join_report['closed'] or restored:issues=audit_join(contours)['issues']
+    progress('Упрощение геометрии',phase='simplify')
     optimized=[];before=after=0
     for c in contours:
-        progress('Упрощение геометрии',layer=c['layer'])
+        if not excluded_from_check(c):progress('Упрощение геометрии',layer=c['layer'])
         segments=c['segments'];before+=len(segments)
         reduced=optimize(segments,fit_tolerance,lambda done,total:progress('Упрощение геометрии',done=done,total=total)) if packet.get('optimize',True) and not excluded_from_check(c) else segments
         after+=len(reduced);optimized.append(dict(c,segments=reduced))
@@ -188,6 +195,7 @@ def process(job):
         fitted_audit=audit_alpha([c for c in optimized if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
         if not fitted_audit['complete']:raise InterruptedError('Проверка упрощения отменена')
         issues=fitted_audit['issues']
+    progress('Порядок пути по слоям',phase='route')
     route_report=dict(enabled=False)
     if packet.get('route_enabled',False):optimized,route_report=order_paths(optimized,progress)
     contours=optimized
@@ -242,6 +250,7 @@ def process(job):
                 "Эти участки не удалось безопасно исправить автоматически. Выберите замечание в списке, чтобы приблизить его. Для нулевых участков преобразуйте объект в редактируемую кривую; разрывы проверьте в режиме редактирования узлов."))
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Нужна проверка отмеченных участков'))
             return response
+        progress('Запись и обратная проверка DXF',phase='dxf')
         drawing=ezdxf.new('R2010');drawing.header['$INSUNITS']=4;drawing.header['$MEASUREMENT']=1
         model=drawing.modelspace()
         from corel_alpha.film_layers import layout,assign_layer_colors,nearest_aci
@@ -322,7 +331,7 @@ def process(job):
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Требуется одно подтверждение'))
             return response
-        progress('Сохранение DXF')
+        progress('Сохранение DXF',phase='save')
         response.update(saved_dxf=str(target),backup=publish_file(output,target),entities=len(reread.modelspace()))
     response['worker_corel_connected']=False
     response['com_modules_loaded']=any(n.startswith(('win32com','pythoncom')) for n in sys.modules)

@@ -18,9 +18,14 @@ namespace CorelDXFAlpha {
     // One window owns progress, the optional final decision and the outcome.
     // ShowDialog keeps Corel's UI dispatcher pumping while disabling edits.
     public sealed class ExportProgressWindow : Window {
+        sealed class StageRow {
+            public string Key; public CheckBox Mark; public ProgressBar Meter; public TextBlock State;
+            public bool Enabled;
+        }
         TextBlock heading,stage,timing;
         TextBox details;
-        ProgressBar progress;
+        List<StageRow> stages=new List<StageRow>();
+        int activeStage=-1;
         Button primary,secondary,folder,journal;
         DispatcherTimer clock;
         Stopwatch elapsed=Stopwatch.StartNew();
@@ -28,51 +33,91 @@ namespace CorelDXFAlpha {
         bool completed,cancelRequested;
         string outputPath,jobPath;
         public event Action CancelRequested;
-        public ExportProgressWindow() {
-            Title="CorelDXF — экспорт DXF";Width=660;Height=520;MinWidth=520;MinHeight=400;
+        public ExportProgressWindow(bool near=true,bool trash=true,bool simplify=true,bool route=true,bool join=true) {
+            Title="CorelDXF — экспорт DXF";Width=760;Height=Math.Min(740,SystemParameters.WorkArea.Height-32);MinWidth=650;MinHeight=500;
             WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
             Background=new SolidColorBrush(Color.FromRgb(35,43,50));Foreground=Brushes.White;
             var root=new Grid {Margin=new Thickness(22)};Content=root;
             for(int i=0;i<5;i++)root.RowDefinitions.Add(new RowDefinition {Height=i==3?new GridLength(1,GridUnitType.Star):GridLength.Auto});
-            heading=new TextBlock {Text="Подготовка экспорта",FontSize=22,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,14)};root.Children.Add(heading);
-            stage=new TextBlock {Text="Чтение чертежа…",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)};Grid.SetRow(stage,1);root.Children.Add(stage);
-            var meter=new StackPanel();Grid.SetRow(meter,2);root.Children.Add(meter);
-            progress=new ProgressBar {Height=16,IsIndeterminate=true,Maximum=100};meter.Children.Add(progress);
-            timing=new TextBlock {Text="Время: 0:00 · показан текущий этап",Margin=new Thickness(0,6,0,12),Foreground=Brushes.LightGray};meter.Children.Add(timing);
-            details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Подготовка кривых → дубли → сепарация мусора → соединение → упрощение → порядок пути по слоям → запись DXF → обратная проверка."};Grid.SetRow(details,3);root.Children.Add(details);
-            var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};Grid.SetRow(buttons,4);root.Children.Add(buttons);
+            heading=new TextBlock {Text="Подготовка экспорта",FontSize=22,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,10)};root.Children.Add(heading);
+            stage=new TextBlock {Text="Чтение чертежа…",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8),MinHeight=34};Grid.SetRow(stage,1);root.Children.Add(stage);
+            var meters=new StackPanel();Grid.SetRow(meters,2);root.Children.Add(meters);
+            AddStage(meters,"read","Чтение и подготовка кривых",true);
+            AddStage(meters,"duplicates","Поиск и перенос дублей",true);
+            AddStage(meters,"near","Почти дубли",near);
+            AddStage(meters,"trash","Сепарация мусора < 1,0 мм",trash);
+            AddStage(meters,"geometry",join?"Проверка геометрии и соединение концов":"Проверка геометрии",true);
+            AddStage(meters,"simplify","Упрощение кривых",simplify);
+            AddStage(meters,"route","Порядок пути по слоям",route);
+            AddStage(meters,"dxf","Запись и обратная проверка DXF",true);
+            AddStage(meters,"save","Сохранение файла",true);
+            timing=new TextBlock {Text="Время: 0:00 · галочка — этап завершён",Margin=new Thickness(0,8,0,10),Foreground=Brushes.LightGray};meters.Children.Add(timing);
+            details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Каждый рабочий слой обрабатывается отдельно. INFO и # не участвуют в проверках и оптимизации. Галочки показывают результат выполнения; настройки задаются в основной панели."};Grid.SetRow(details,3);root.Children.Add(details);
+            var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};Grid.SetRow(buttons,4);root.Children.Add(buttons);
             folder=MakeButton("Папка DXF");folder.Visibility=Visibility.Collapsed;folder.Click+=(s,e)=>{if(!String.IsNullOrEmpty(outputPath))Process.Start("explorer.exe","/select,\""+outputPath+"\"");};buttons.Children.Add(folder);
             journal=MakeButton("Журнал");journal.Visibility=Visibility.Collapsed;journal.Click+=(s,e)=>{if(Directory.Exists(jobPath))Process.Start("explorer.exe",jobPath);};buttons.Children.Add(journal);
             primary=MakeButton("Сохранить DXF");primary.Visibility=Visibility.Collapsed;primary.Click+=(s,e)=>Decide(true);buttons.Children.Add(primary);
             secondary=MakeButton("Отменить");secondary.Click+=(s,e)=>{if(completed)Close();else RequestCancel();};buttons.Children.Add(secondary);
             Closing+=(s,e)=>{if(!completed){e.Cancel=true;RequestCancel();}};
-            clock=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};clock.Tick+=(s,e)=>timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss")+" · показан текущий этап";clock.Start();
+            clock=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};clock.Tick+=(s,e)=>timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss")+" · галочка — этап завершён";clock.Start();
             Closed+=(s,e)=>clock.Stop();
+            ActivateStage("read");
+        }
+        void AddStage(Panel parent,string key,string title,bool enabled) {
+            var row=new Grid {Margin=new Thickness(0,3,0,3),MinHeight=28};
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(130)});
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(88)});
+            var mark=new CheckBox {Content=title,IsHitTestVisible=false,Focusable=false,VerticalAlignment=VerticalAlignment.Center,Foreground=enabled?Brushes.White:Brushes.Gray,ToolTip="Индикатор выполнения этапа"};row.Children.Add(mark);
+            var meter=new ProgressBar {Height=12,Maximum=100,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(12,0,8,0),Foreground=Brushes.DeepSkyBlue};Grid.SetColumn(meter,1);row.Children.Add(meter);
+            var state=new TextBlock {Text=enabled?"Ожидание":"Отключено",VerticalAlignment=VerticalAlignment.Center,Foreground=Brushes.LightGray,FontSize=12};Grid.SetColumn(state,2);row.Children.Add(state);
+            stages.Add(new StageRow {Key=key,Mark=mark,Meter=meter,State=state,Enabled=enabled});parent.Children.Add(row);
         }
         static Button MakeButton(string text){return new Button {Content=text,Padding=new Thickness(12,7,12,7),Margin=new Thickness(6,0,0,0),MinWidth=90};}
-        public void Report(string message,int done,int total,string layer) {
+        void CompleteStage(StageRow row) {
+            if(!row.Enabled)return;
+            row.Mark.IsChecked=true;row.Meter.IsIndeterminate=false;row.Meter.Value=100;row.Meter.Foreground=Brushes.MediumSeaGreen;row.State.Text="Готово";row.State.Foreground=Brushes.LightGreen;
+        }
+        void ActivateStage(string key) {
+            int index=stages.FindIndex(row=>row.Key==key);if(index<0||!stages[index].Enabled)return;
+            if(index==activeStage)return;
+            // A new capture / worker pass invalidates later stage indicators.
+            for(int i=index;i<stages.Count;i++){
+                var r=stages[i];r.Mark.IsChecked=false;r.Meter.IsIndeterminate=false;r.Meter.Value=0;r.Meter.Foreground=Brushes.DeepSkyBlue;
+                r.State.Text=r.Enabled?"Ожидание":"Отключено";r.State.Foreground=Brushes.LightGray;
+            }
+            for(int i=0;i<index;i++)CompleteStage(stages[i]);
+            activeStage=index;var current=stages[index];current.Meter.IsIndeterminate=true;current.State.Text="Выполняется";current.State.Foreground=Brushes.LightSkyBlue;
+        }
+        public void Report(string message,int done,int total,string layer,string phase=null) {
             if(completed||decision!=null||cancelRequested)return;
+            if(phase==null&&message.StartsWith("Чтение"))phase="read";
+            if(phase!=null)ActivateStage(phase);
             stage.Text=message+(String.IsNullOrEmpty(layer)?"":"\nСлой: "+layer);
-            bool known=total>0&&done>=0&&done<=total;progress.IsIndeterminate=!known;
-            if(known){progress.Value=100.0*done/total;stage.Text+=" · "+done+" / "+total;}
+            if(activeStage<0)return;
+            var row=stages[activeStage];bool known=total>0&&done>=0&&done<=total;
+            row.Meter.IsIndeterminate=!known;
+            if(known){row.Meter.Value=100.0*done/total;row.State.Text=Math.Floor(row.Meter.Value)+" %";stage.Text+=" · "+done+" / "+total;}
+            else row.State.Text="Выполняется";
         }
         public Task<bool> ConfirmAsync(string message) {
             if(cancelRequested)return Task.FromResult(false);
             heading.Text="Проверка перед сохранением";stage.Text="DXF проверен. Требуется ваше решение.";
-            progress.IsIndeterminate=false;progress.Value=100;details.Text=message;
-            primary.Visibility=Visibility.Visible;primary.IsDefault=false;secondary.Content="Не сохранять";
+            for(int i=0;i<stages.Count-1;i++)CompleteStage(stages[i]);activeStage=-1;
+            details.Text=message;primary.Visibility=Visibility.Visible;primary.IsDefault=false;secondary.Content="Не сохранять";
             decision=new TaskCompletionSource<bool>();return decision.Task;
         }
-        void Decide(bool accepted){var pending=decision;if(pending==null)return;decision=null;primary.Visibility=Visibility.Collapsed;secondary.Content="Отменить";heading.Text="Сохранение DXF";progress.IsIndeterminate=true;pending.TrySetResult(accepted);}
+        void Decide(bool accepted){var pending=decision;if(pending==null)return;decision=null;primary.Visibility=Visibility.Collapsed;secondary.Content="Отменить";if(accepted){heading.Text="Сохранение DXF";ActivateStage("save");}pending.TrySetResult(accepted);}
         public void RequestCancel() {
-            if(completed||cancelRequested)return;cancelRequested=true;
+            if(completed||cancelRequested)return;cancelRequested=true;Decide(false);
             stage.Text="Отмена: ожидаем безопасного завершения текущего этапа…";secondary.IsEnabled=false;
-            Decide(false);if(CancelRequested!=null)CancelRequested();
+            if(CancelRequested!=null)CancelRequested();
         }
         public void Finish(bool success,bool wasCancelled,string message,string information,string path,string job) {
             completed=true;clock.Stop();elapsed.Stop();
-            heading.Text=success?"Экспорт завершён":wasCancelled?"Экспорт отменён":"Экспорт не завершён";
-            stage.Text=message;progress.IsIndeterminate=false;progress.Value=success?100:0;
+            heading.Text=success?"Экспорт завершён":wasCancelled?"Экспорт отменён":"Экспорт не завершён";stage.Text=message;
+            if(success)foreach(var row in stages)CompleteStage(row);
+            else {int index=activeStage<0?stages.Count-1:activeStage;var row=stages[index];row.Meter.IsIndeterminate=false;row.Mark.IsChecked=false;row.State.Text=wasCancelled?"Отменено":"Ошибка";row.State.Foreground=wasCancelled?Brushes.Khaki:Brushes.Salmon;row.Meter.Foreground=row.State.Foreground;}
             timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss");details.Text=information;
             outputPath=path;jobPath=job;folder.Visibility=success?Visibility.Visible:Visibility.Collapsed;journal.Visibility=Directory.Exists(job)?Visibility.Visible:Visibility.Collapsed;
             primary.Visibility=Visibility.Collapsed;secondary.Content="Закрыть";secondary.IsEnabled=true;secondary.IsDefault=true;
@@ -82,7 +127,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.14";
+        const string Version="0.15.15";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -1192,7 +1237,7 @@ namespace CorelDXFAlpha {
             File.WriteAllText(Path.Combine(job,"geometry.json"),json.Serialize(packet));
             string result=Path.Combine(job,"result.json");if(File.Exists(result))File.Delete(result);
             var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
-            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null);}}catch{}};
+            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null,d!=null&&d.ContainsKey("phase")?Convert.ToString(d["phase"]):null);}}catch{}};
             timer.Start();
             try {
                 using(var process=StartWorker(false)){
@@ -1213,7 +1258,7 @@ namespace CorelDXFAlpha {
         void Run(string mode){StartOnCorelThread(()=>{
             if(mode!="export"){RunOnUi(mode);return;}
             if(busy||exportWindow!=null)return;
-            exportWindow=new ExportProgressWindow();exportOutcome=null;cancelled=false;job=null;
+            exportWindow=new ExportProgressWindow(separateNear.IsChecked==true,separateTrash.IsChecked==true,optimized.IsChecked==true,routeEnabled.IsChecked==true,joinEnabled.IsChecked==true);exportOutcome=null;cancelled=false;job=null;
             IntPtr owner=Process.GetCurrentProcess().MainWindowHandle;
             if(owner!=IntPtr.Zero)new System.Windows.Interop.WindowInteropHelper(exportWindow).Owner=owner;
             exportWindow.CancelRequested+=()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"cancel");};

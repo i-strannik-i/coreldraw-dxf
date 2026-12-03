@@ -17,6 +17,22 @@ class AlphaWorkerTests(unittest.TestCase):
             import ezdxf
             d=ezdxf.readfile(target);self.assertEqual(d.header['$INSUNITS'],4)
             self.assertFalse(list(d.modelspace().query('TEXT MTEXT')))
+    def test_stage_identifiers_survive_fast_transitions(self):
+        from unittest.mock import patch
+        from corel_alpha import worker
+        statuses=[];write=worker.atomic_json
+        def capture(path,value):
+            if Path(path).name=='status.json':statuses.append(value)
+            return write(path,value)
+        with tempfile.TemporaryDirectory() as folder,patch.object(worker,'atomic_json',side_effect=capture):
+            p=self.packet(folder);p.update(join_enabled=True,route_enabled=True)
+            self.run_packet(folder,p)
+        phases=[]
+        for item in statuses:
+            phase=item.get('details',{}).get('phase')
+            if phase and (not phases or phases[-1]!=phase):phases.append(phase)
+        self.assertEqual(phases,['duplicates','near','trash','geometry','simplify','route','dxf','save'])
+
     def test_check_does_not_write_dxf(self):
         with tempfile.TemporaryDirectory() as folder:
             r=self.run_packet(folder,self.packet(folder,'check'))
