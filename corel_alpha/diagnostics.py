@@ -7,6 +7,9 @@ from duplicate_geometry import duplicate_groups,duplicate_removals
 def quarantine_plan(contours):
     """Exact duplicates within each layer; cross-layer matches are intentional."""
     groups=duplicate_groups(contours)
+    from corel_alpha.contained_duplicates import groups as contained_groups
+    already={(m['id'],m['subpath']) for g in groups if g.get('mode')=='subpaths' for m in g['members'][1:]}
+    groups.extend(g for g in contained_groups(contours) if (g['members'][1]['id'],g['members'][1]['subpath']) not in already)
     whole,partial=duplicate_removals(groups)
     counts={}
     for c in contours:counts[c['id']]=counts.get(c['id'],0)+1

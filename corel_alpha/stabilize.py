@@ -124,7 +124,7 @@ def main():
         report['cases'].append(r);write(out/'report.json',report);print(json.dumps({k:r.get(k) for k in ['name','status','seconds','vertices','joined','travel_before_mm','travel_after_mm','error']},ensure_ascii=False),flush=True)
     if not args.case:
         import unittest
-        names=['test_geometry_guard','test_alpha_progress_native','test_alpha_zero_separation','test_alpha_capture_native','test_alpha_quarantine_native','test_alpha_short_repair','test_alpha_path_prepare','test_alpha_worker','test_alpha_export_review','test_cutting_profiles','test_alpha_diagnostics','test_alpha_installer','test_alpha_workspace','test_native_updates','test_release_publication','test_corel_contours','test_corel_route','test_corel_closed_route','test_corel_continuous','test_corel_network_route','test_stabilization']
+        names=['test_dxf_topology','test_loop_repair','test_contained_duplicates','test_geometry_guard','test_alpha_progress_native','test_alpha_zero_separation','test_alpha_capture_native','test_alpha_quarantine_native','test_alpha_short_repair','test_alpha_path_prepare','test_alpha_worker','test_alpha_export_review','test_cutting_profiles','test_alpha_diagnostics','test_alpha_installer','test_alpha_workspace','test_native_updates','test_release_publication','test_corel_contours','test_corel_route','test_corel_closed_route','test_corel_continuous','test_corel_network_route','test_stabilization']
         with (out/'automatic-tests.txt').open('w',encoding='utf-8') as stream:
             result=unittest.TextTestRunner(stream=stream,verbosity=1).run(unittest.defaultTestLoader.loadTestsFromNames(names))
         report['automatic_tests']=dict(passed=result.wasSuccessful(),count=result.testsRun,suites=names)

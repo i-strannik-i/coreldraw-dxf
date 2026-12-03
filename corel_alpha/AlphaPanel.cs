@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Collections;
 using System.Collections.Generic;
@@ -127,7 +127,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.15";
+        const string Version="0.15.16";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -1364,6 +1364,7 @@ namespace CorelDXFAlpha {
                 if(result.ContainsKey("dxf_geometry")){var dg=(Dictionary<string,object>)result["dxf_geometry"];summary.Text="Контуры: "+result["contours"]+" · вершины DXF: "+dg["vertices"]+" · дуговые участки: "+dg["arcs"];
                     if(result.ContainsKey("arc_fallback")){var af=(Dictionary<string,object>)result["arc_fallback"];if(Convert.ToInt32(af["objects"])>0)AddLog("Повторная запись "+af["objects"]+" объектов: "+((string)af["method"]=="refined_arcs"?"дуги с более строгим допуском":"резервные отрезки")+"; допуск "+af["tolerance_mm"]+" мм.");}}
                 AddLog("Результаты проверки: "+json.Serialize(result["issue_counts"]));
+                if(result.ContainsKey("loop_repair")){var lr=(Dictionary<string,object>)result["loop_repair"];if(Convert.ToInt32(lr["applied"])>0)AddLog("Возвратные петли: исправлено "+lr["applied"]+" в DXF. Внешние участки кривых, замкнутость и слои сохранены; исходный CDR не менялся.");}
                 if(result.ContainsKey("geometry_guard"))foreach(Dictionary<string,object> detail in (IEnumerable)result["geometry_guard"])AddLog("Защита геометрии · "+detail["stage"]+" · слой "+detail["layer"]+" · объекты "+json.Serialize(detail["ids"])+": "+detail["reason"]+". Небезопасное изменение отклонено.");
                 if(result.ContainsKey("suggestions"))foreach(string suggestion in (IEnumerable)result["suggestions"])AddLog("Решение: "+suggestion);
                 if(mode=="check"){
@@ -1396,6 +1397,7 @@ namespace CorelDXFAlpha {
                     if(saved){lines.Add("Файл: "+path);if(exportOutcome.ContainsKey("backup")&&exportOutcome["backup"]!=null)lines.Add("Резервная копия: "+exportOutcome["backup"]);lines.Add(summary.Text);}
                     if(exportOutcome!=null){
                         if(exportOutcome.ContainsKey("issue_counts")){var counts=(Dictionary<string,object>)exportOutcome["issue_counts"];var notes=new List<string>();foreach(var item in counts)notes.Add(IssueName(item.Key)+": "+item.Value);lines.Add("Замечания геометрии и DXF: "+(notes.Count>0?String.Join("; ",notes.ToArray()):"нет"));}
+                        if(exportOutcome.ContainsKey("loop_repair")){var lr=(Dictionary<string,object>)exportOutcome["loop_repair"];if(Convert.ToInt32(lr["applied"])>0)lines.Add("Возвратные петли: исправлено "+lr["applied"]+". Исходный CDR не менялся.");}
                         if(exportOutcome.ContainsKey("route_report")){var rr=exportOutcome["route_report"] as Dictionary<string,object>;if(rr!=null&&rr.ContainsKey("travel_before_mm"))lines.Add("Холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");}
                     }
                     if(job!=null)lines.Add("Журнал: "+job);

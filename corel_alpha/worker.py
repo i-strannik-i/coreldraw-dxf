@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.15'
+VERSION = '0.15.16'
 
 
 def atomic_json(path, value):
@@ -162,6 +162,22 @@ def process(job):
     result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
     issues=result['issues'];counts=dict(Counter(i['kind'] for i in issues))
     if not result['complete']:raise InterruptedError('Проверка отменена')
+    from corel_alpha.loop_repair import propose as propose_loops
+    progress('Проверка возвратных петель',phase='geometry')
+    loop_candidate,loop_edits=propose_loops(contours,issues=issues,cancelled=lambda:(job/'cancel').exists())
+    loop_applied=[]
+    if packet['mode']=='export' and packet.get('optimize',True) and loop_edits:
+        candidate,restored=guarded(contours,loop_candidate,'Удаление возвратных петель',check_tolerance,1e-6,
+                                   cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+        guard_report.extend(restored)
+        accepted={tuple(c['_guard_keys']):c for c in candidate}
+        loop_applied=[e for e in loop_edits if accepted[tuple(contours[e['contour_index']]['_guard_keys'])]['segments']==loop_candidate[e['contour_index']]['segments']]
+        contours=candidate
+        if loop_applied:
+            checked=[c for c in contours if not excluded_from_check(c)]
+            result=audit_alpha(checked,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
+            if not result['complete']:raise InterruptedError('Проверка исправления петель не завершена')
+            issues=result['issues']
     join_report=dict(enabled=False,joined=0,closed=0,connectors=0,ambiguous_tips=0)
     if packet.get('join_enabled',False):
         def audit_join(values):
@@ -220,6 +236,8 @@ def process(job):
     response['converted_objects']=packet.get('converted_objects',0)
     response['optimization_rejected']=optimization_rejected
     response['geometry_guard']=guard_report
+    response['loop_repair']=dict(found=len(loop_edits),applied=len(loop_applied),edits=loop_applied,
+                                 max_diameter_mm=max((e['diameter_mm'] for e in loop_applied),default=0.))
     response['marker_groups']=group_markers(issues,.1)
     response['marker_tolerance_mm']=.1
     response['quarantine_plan']=duplicates
@@ -227,6 +245,8 @@ def process(job):
     response['trash_plan']=debris
     response['zero_plan']=zeros
     suggestions=[]
+    if loop_edits and not loop_applied:
+        suggestions.append(f'Найдено возвратных петель: {len(loop_edits)}. При экспорте с включённой оптимизацией будет предложено точечное удаление петель. Отдельные замкнутые контуры не удаляются.')
     if counts.get('short'):
         suggestions.append('Короткие сегменты: Тест → Исправить выбранное… или Исправить все…. Сначала будет рассчитано безопасное исправление.')
     if counts.get('intersection') or counts.get('overlap'):
@@ -285,6 +305,8 @@ def process(job):
                 # Compare by the original layer even when its DXF name is normalized.
                 final.append(dict(c,closed=bool(e.closed),segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
             post=audit(final,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
+            from corel_alpha.dxf_topology import adjacent_arc_crossings
+            post['issues'].extend(adjacent_arc_crossings(reread.modelspace(),contours))
             if not post['complete']:raise ValueError('Повторная проверка DXF не завершена. Файл не сохранён.')
             defects=regressions(baseline_dxf,final,issues,post['issues'],2*profile['tolerance']+1e-6,cancelled=lambda:(job/'cancel').exists())
             if any(i['kind']=='zero' for i in post['issues']):
@@ -311,8 +333,8 @@ def process(job):
         if extra:
             issues.extend(extra);response['issue_counts']=dict(Counter(i['kind'] for i in issues))
             response['marker_groups']=group_markers(issues,.1)
-        needs_review=bool(issues or packet.get('excluded_objects') or remaining or guard_report or optimization_rejected or (zero_preview and zeros['count']))
-        legacy_accepted=(not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
+        needs_review=bool(loop_applied or issues or packet.get('excluded_objects') or remaining or guard_report or optimization_rejected or (zero_preview and zeros['count']))
+        legacy_accepted=(not loop_applied and not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
         if needs_review and not legacy_accepted:
             titles={'intersection':'Пересечения','overlap':'Наложения','duplicate':'Дубли','short':'Короткие сегменты','open':'Открытые контуры','spike':'Возвраты','join_backtracking':'Стык с возвратом','join_different_color':'Стыки разных цветов','join_different_style':'Разное оформление','join_ambiguous':'Неоднозначные стыки','join_validation_rejected':'Стыки не прошли проверку'}
             totals=Counter(i['kind'] for i in issues)
@@ -322,12 +344,13 @@ def process(job):
                 +('Исключения: '+'; '.join(sorted({str(i.get('layer',''))+': '+str(i.get('reason','')) for i in packet.get('excluded_objects',[])}))+'\n' if packet.get('excluded_objects') else '')+
                 f"Соединений: {join_report.get('joined',0)}; замыканий: {join_report.get('closed',0)}; оставшихся близких стыков: {len(remaining)}.\n"
                 f"Сегменты исходных кривых: {before} → {after}; вершин DXF: {response['dxf_geometry']['vertices']}, дуговых участков: {response['dxf_geometry']['arcs']}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
+                (f"Предлагается удалить возвратные петли: {len(loop_applied)}; наибольшая — {response['loop_repair']['max_diameter_mm']:.3f} мм по диагонали. В DXF сохраняются оба внешних участка кривой, её замкнутость и слой. Исходный CDR не меняется.\n\n" if loop_applied else '')+
                 (f"Найдено нулевых сегментов: {zeros['count']}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.\n\n" if zero_preview and zeros['count'] else "")+
                 f"Остальные замечания исходной геометрии и DXF: {notes}.\n\n"+
                 (f'Защита геометрии: отклонено изменений / повторных записей: {len(guard_report)}. Причины: '+ '; '.join(sorted({d['reason'] for d in guard_report}))+'.\n\n' if guard_report else '')+
                 (f"Запись уточнена для {len(fallback_keys)} подконтуров: {'дуги' if retry_arcs else 'отрезки'}, допуск {retry_tolerance:g} мм.\n\n" if fallback_keys else '')+
                 ('Что можно сделать:\n'+'\n'.join(suggestions)+'\n\n' if suggestions else '')+
-                ("Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
+                ("Применить перечисленные исправления и сохранить DXF с указанными замечаниями?" if loop_applied else "Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Требуется одно подтверждение'))
             return response

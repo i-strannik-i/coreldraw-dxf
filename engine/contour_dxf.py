@@ -15,14 +15,15 @@ def polyline_vertices(segments, closed, tolerance, allow_arcs=True):
         raise ValueError('Для экспорта связанных контуров допуск аппроксимации должен быть больше нуля.')
     vertices = []
 
-    def emit(points, depth=0):
+    def emit(points, depth=0,lock_start=None,lock_end=None):
         start, c1, c2, end = points
         # The Bezier lies inside its control hull; a finite-chord bound also
         # rejects backtracking beyond the endpoints, unlike a line-distance test.
-        if max(distance_to_chord(p, start, end) for p in (c1, c2)) <= tolerance:
+        flat=max(distance_to_chord(p, start, end) for p in (c1,c2))
+        if flat <= (min(tolerance,1e-10) if lock_start or lock_end else tolerance):
             vertices.append((*start, 0.))
             return
-        arc = circle_fit(points, tolerance) if allow_arcs else None
+        arc = (circle_fit(points,tolerance,'start' if lock_start else 'end',lock_start or lock_end) if lock_start or lock_end else circle_fit(points,tolerance)) if allow_arcs and not (lock_start and lock_end) else None
         if arc:
             center, radius, a, b = arc
             cross = (start[0]-center[0])*(c1[1]-start[1])-(start[1]-center[1])*(c1[0]-start[0])
@@ -32,18 +33,34 @@ def polyline_vertices(segments, closed, tolerance, allow_arcs=True):
         if depth >= 24:
             raise ValueError('Не удалось представить кривую с заданным допуском DXF.')
         left, right = split(points)
-        emit(left, depth+1)
-        emit(right, depth+1)
+        emit(left, depth+1,lock_start,None)
+        emit(right, depth+1,None,lock_end)
 
+    starts={};ends={}
+    pairs=list(zip(range(len(segments)-1),range(1,len(segments))))
+    if closed and len(segments)>1:pairs.append((len(segments)-1,0))
+    for i,j in pairs:
+        ka,a=segments[i];kb,b=segments[j]
+        if ka!='B' or kb!='B' or math.dist(a[-1],b[0])>1e-9:continue
+        u=[a[-1][k]-a[-2][k] for k in (0,1)];v=[b[1][k]-b[0][k] for k in (0,1)]
+        scale=math.hypot(*u)*math.hypot(*v)
+        if not allow_arcs or scale<=1e-16 or sum(x*y for x,y in zip(u,v))>=0:continue
+        lu,lv=math.hypot(*u),math.hypot(*v)
+        g=[u[k]/lu-v[k]/lv for k in (0,1)];lg=math.hypot(*g);g=tuple(x/lg for x in g)
+        # Corel's 0.0001 mm capture rounding can perturb an exact return.
+        # A common tangent is allowed only within that control-hull precision;
+        # radial/angular certification still uses the untouched source cubic.
+        if max(math.dist(u,[lu*x for x in g]),math.dist(v,[-lv*x for x in g]))<=.0001:
+            ends[i]=g;starts[j]=tuple(-x for x in g)
     previous = None
-    for kind, points in segments:
+    for index,(kind, points) in enumerate(segments):
         if previous is not None and math.dist(previous, points[0]) > 1e-7:
             raise ValueError('Обнаружен разрыв внутри исходного контура. Итоговый DXF не сохранён.')
         if kind == 'L':
             if math.dist(points[0], points[-1]) > 1e-10:
                 vertices.append((*points[0], 0.))
         else:
-            emit(points)
+            emit(points,lock_start=starts.get(index),lock_end=ends.get(index))
         previous = points[-1]
     if not vertices:
         raise ValueError('Исходный контур имеет нулевую длину.')

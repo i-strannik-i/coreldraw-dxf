@@ -159,6 +159,8 @@ def sync_local_channel(info):
 def verify_stabilization(info,folder=None):
     from corel_alpha.stabilize import runtime_digest,digest
     from corel_alpha.aspire_check import model_digest,compare_roundtrip,layer_inventory
+    from corel_alpha.aspire_check import entities
+    from corel_alpha.dxf_topology import adjacent_arc_crossings,tangent_return_contacts
     folder=Path(folder) if folder is not None else ROOT/'build/stabilization'
     report=json.loads((folder/'report.json').read_text(encoding='utf-8'))
     required={'ark','aluminum','snowman','curl','ark_layout'}
@@ -185,12 +187,27 @@ def verify_stabilization(info,folder=None):
         if imported and (a.get('imported_dxf_sha256')!=digest(imported) or model_digest(imported)!=model_digest(c['dxf'])):
             raise ValueError('Aspire imported a different geometry or order: '+name)
         expected=layer_inventory(c['dxf']);checks={v['layer']:v for v in a.get('layer_checks',[])}
+        written=entities(c['dxf'])
+        if adjacent_arc_crossings(written,[dict(id=i,layer=e.dxf.layer) for i,e in enumerate(written)]):
+            raise ValueError('Analytic DXF check found a return loop: '+name)
+        contacts={(v['layer'],v['entity'],tuple(v['span_indices'])) for v in tangent_return_contacts(written)}
         if set(checks)!=set(expected):raise ValueError('Aspire requires an isolated check of every working layer: '+name)
         normalize=lambda s:s.upper().replace(',','_')
         actual={normalize(k):v for k,v in layer_inventory(a['roundtrip_dxf'] if a.get('roundtrip_dxf') else c['dxf']).items()}
         for layer,v in checks.items():
             if v.get('active_layer')!=layer or not v.get('only_layer_selected') or not v.get('focused') or any(v.get(k)!=actual[normalize(layer)][k] for k in ('closed','open')):
                 raise ValueError('Aspire active layer / isolated selection / counts not verified: '+name+' / '+layer)
+            validator=v.get('vector_validator',{})
+            if (validator.get('checked') is not True or validator.get('v_carving_mode') is not False
+                    or validator.get('zero_length')!=0 or type(validator.get('overlaps')) is not int or validator['overlaps']<0
+                    or validator.get('self_loops')!=0 or type(validator.get('intersections')) is not int
+                    or validator['intersections']<0 or validator.get('reviewed_intersections')!=validator['intersections']
+                    or validator.get('unresolved_intersections')!=0):
+                raise ValueError('Aspire Vector Validator / loop review is incomplete: '+name+' / '+layer)
+            reviewed=validator.get('overlap_point_contacts',[])
+            contact_keys={(layer,v.get('entity'),tuple(v.get('span_indices',[]))) for v in reviewed}
+            if len(reviewed)!=validator['overlaps'] or len(contact_keys)!=len(reviewed) or not contact_keys<=contacts:
+                raise ValueError('Aspire Overlaps require verified point contacts, not shared spans: '+name+' / '+layer)
         if a.get('closed')!=sum(v['closed'] for v in expected.values()) or a.get('open')!=sum(v['open'] for v in expected.values()):
             if not a.get('roundtrip_dxf'):raise ValueError('Unexplained Aspire contour-count change: '+name)
             proof=compare_roundtrip(c['dxf'],a['roundtrip_dxf'])

@@ -29,16 +29,26 @@ def split(points):
     return [p[0] for p in levels], [p[-1] for p in reversed(levels)]
 
 
-def circle_fit(points, tolerance):
+def circle_fit(points, tolerance, tangent_at=None, tangent_direction=None):
     """Conservative Bernstein bounds certify radial error, not sampled error."""
     a, b, c = points[0], bezier(points, .5), points[-1]
-    bx, by, cx, cy = b[0]-a[0], b[1]-a[1], c[0]-a[0], c[1]-a[1]
-    det = 2*(bx*cy-by*cx)
-    if abs(det) < 1e-12:
-        return None
-    u = ((bx*bx+by*by)*cy-(cx*cx+cy*cy)*by)/det
-    v = (bx*(cx*cx+cy*cy)-cx*(bx*bx+by*by))/det
-    center, radius = (a[0]+u, a[1]+v), math.hypot(u, v)
+    if tangent_at is not None:
+        if tangent_at not in ('start','end'):raise ValueError('Invalid tangent constraint')
+        anchor,other=(a,c) if tangent_at=='start' else (c,a)
+        tangent=[points[1][k]-a[k] if tangent_at=='start' else c[k]-points[2][k] for k in (0,1)]
+        if tangent_direction is not None:tangent=tangent_direction
+        normal=(-tangent[1],tangent[0]);chord=[other[k]-anchor[k] for k in (0,1)]
+        den=2*sum(chord[k]*normal[k] for k in (0,1))
+        if abs(den)<1e-14:return None
+        scale=sum(v*v for v in chord)/den
+        center=tuple(anchor[k]+scale*normal[k] for k in (0,1));radius=abs(scale)*math.hypot(*normal)
+    else:
+        bx, by, cx, cy = b[0]-a[0], b[1]-a[1], c[0]-a[0], c[1]-a[1]
+        det = 2*(bx*cy-by*cx)
+        if abs(det) < 1e-12:return None
+        u = ((bx*bx+by*by)*cy-(cx*cx+cy*cy)*by)/det
+        v = (bx*(cx*cx+cy*cy)-cx*(bx*bx+by*by))/det
+        center, radius = (a[0]+u, a[1]+v), math.hypot(u, v)
     if radius <= tolerance:
         return None
     q = [(x-center[0], y-center[1]) for x, y in points]

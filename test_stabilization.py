@@ -66,11 +66,23 @@ class StabilizationTests(unittest.TestCase):
                 for x in (0,10):m.add_lwpolyline([(x,0),(x+1,0),(x+1,1)],close=True,dxfattribs={'layer':'CUT_OUT'})
                 doc.saveas(d)
                 cases.append(dict(name=name,status='passed',route_geometry_identical=True,postcheck_complete=True,route_check={'stable_baseline_verified':True},dxf=str(d),closed=2,open=0))
-                seen.append(dict(name=name,dxf_sha256=digest(d),closed=2,open=0,dimensions_checked=True,visual_checked=True,layer_checks=[dict(layer='CUT_OUT',active_layer='CUT_OUT',only_layer_selected=True,focused=True,closed=2,open=0)]))
+                seen.append(dict(name=name,dxf_sha256=digest(d),closed=2,open=0,dimensions_checked=True,visual_checked=True,layer_checks=[dict(layer='CUT_OUT',active_layer='CUT_OUT',only_layer_selected=True,focused=True,closed=2,open=0,vector_validator=dict(checked=True,v_carving_mode=False,zero_length=0,overlaps=0,intersections=0,self_loops=0,reviewed_intersections=0,unresolved_intersections=0))]))
             report=dict(status='passed',version='test',runtime_sha256='runtime',installer_sha256='installer',automatic_tests={'passed':True},fixture_manifest_sha256=digest(fixtures/'manifest.json'),cases=cases)
             (out/'report.json').write_text(json.dumps(report));(out/'aspire-verification.json').write_text(json.dumps(dict(status='passed',version='test',cases=seen)))
             with patch.object(publish_beta,'ROOT',root),patch('corel_alpha.stabilize.runtime_digest',return_value='runtime'):
                 publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
+                native=out/'aspire-verification.json'
+                for bad in ({},dict(checked=True,v_carving_mode=False,zero_length=0,overlaps=0,intersections=1,self_loops=1,reviewed_intersections=1,unresolved_intersections=0)):
+                    saved=seen[0]['layer_checks'][0]['vector_validator'];seen[0]['layer_checks'][0]['vector_validator']=bad
+                    native.write_text(json.dumps(dict(status='passed',version='test',cases=seen)))
+                    with self.assertRaisesRegex(ValueError,'Vector Validator'):publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
+                    seen[0]['layer_checks'][0]['vector_validator']=saved
+                bad=dict(saved,overlaps=1,overlap_point_contacts=[dict(entity=999,span_indices=[0,1])])
+                seen[0]['layer_checks'][0]['vector_validator']=bad
+                native.write_text(json.dumps(dict(status='passed',version='test',cases=seen)))
+                with self.assertRaisesRegex(ValueError,'verified point contacts'):publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
+                seen[0]['layer_checks'][0]['vector_validator']=saved
+                native.write_text(json.dumps(dict(status='passed',version='test',cases=seen)))
                 with self.assertRaisesRegex(ValueError,'changed'):publish_beta.verify_stabilization(dict(version='test',sha256='changed'),out)
                 (out/'ark.dxf').write_bytes(b'new unverified DXF')
                 with self.assertRaisesRegex(ValueError,'Aspire'):publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
