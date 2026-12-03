@@ -42,6 +42,14 @@ def intersection(a,b,c,d):
     return None
 
 
+def overlap_span(a,b,c,d):
+    """The covered interval, independent of how either path was tessellated."""
+    r=(b[0]-a[0],b[1]-a[1]);length2=sum(v*v for v in r)
+    ts=[sum((p[k]-a[k])*r[k] for k in (0,1))/length2 for p in (c,d)]
+    lo,hi=max(0,min(ts)),min(1,max(ts))
+    return [[a[k]+t*r[k] for k in (0,1)] for t in (lo,hi)]
+
+
 def audit(contours, *, tolerance=.1, limit=1000, progress=None, cancelled=None, layer_done=None):
     if not math.isfinite(tolerance) or not .001 <= tolerance <= 1:
         raise ValueError('Допуск проверки: от 0,001 до 1 мм.')
@@ -74,11 +82,14 @@ def _audit_layer(contours, tolerance, limit, report):
     duplicates=duplicate_groups(contours,lambda done,total:report('Поиск дублей',done,total))
     whole_copies,partial_copies=duplicate_removals(duplicates)
     issues.extend(duplicates[:limit])
-    def add(kind,point,ids,layer,approx=False):
-        key=(kind,tuple(sorted(set(ids))),round(point[0],2),round(point[1],2))
+    def add(kind,point,ids,layer,approx=False,owners=None,span=None):
+        key=(kind,tuple(sorted(set(ids))),tuple(map(tuple,owners or [])),round(point[0],2),round(point[1],2),tuple(map(tuple,span or [])))
         if key not in seen and len(issues)<limit:
             seen.add(key)
-            issues.append(dict(kind=kind,point=point,ids=sorted(set(ids)),layer=layer,approx=approx))
+            item=dict(kind=kind,point=point,ids=sorted(set(ids)),layer=layer,approx=approx)
+            if owners is not None:item['owners']=owners
+            if span is not None:item['overlap_span']=span
+            issues.append(item)
     ordinals=defaultdict(int)
     retained=[]
     for ci,c in enumerate(contours):
@@ -126,7 +137,9 @@ def _audit_layer(contours, tolerance, limit, report):
                 neighbors=(s[7]==t[7] and abs(s[8]-t[8])<=1) or abs(s[7]-t[7])==1 or (ca['closed'] and {s[7],t[7]}=={0,n-1})
                 # Only a normal shared endpoint is excluded, not a backtracking overlap.
                 if neighbors and any(math.dist(point,x)<1e-7 for x in s[4:6]) and any(math.dist(point,x)<1e-7 for x in t[4:6]):continue
-            add(kind,point,[ca['id'],cb['id']],ca['layer'],s[9] or t[9])
+            owners=sorted([ca['_guard_keys'],cb['_guard_keys']]) if '_guard_keys' in ca and '_guard_keys' in cb else None
+            add(kind,point,[ca['id'],cb['id']],ca['layer'],s[9] or t[9],owners,
+                overlap_span(s[4],s[5],t[4],t[5]) if kind=='overlap' else None)
         if not complete:break
         active.append(s)
     report('Поиск открытых контуров',0,len(contours))

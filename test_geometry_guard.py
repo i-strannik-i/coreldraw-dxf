@@ -41,9 +41,59 @@ class GeometryGuardTests(unittest.TestCase):
         old=[dict(kind='intersection',ids=[1],layer='CUT_OUT',point=[0,0])]
         new=[dict(kind='intersection',ids=[2],layer='CUT_OUT',point=[0,0])]
         self.assertTrue(regressions(before,before,old,new))
+    def test_defect_identifies_only_its_subpaths_in_compound_object(self):
+        cs=identify([square(1),square(1,20),square(1,40)])
+        issue=dict(kind='intersection',ids=[1],layer='CUT_OUT',point=[21,0],owners=[[1],[1]])
+        self.assertEqual(regressions(cs,cs,[],[issue])[0]['keys'],[[1]])
+    def test_existing_defect_keeps_ownership_after_legitimate_join(self):
+        cs=identify([square(1),square(2,20),square(3,40)])
+        old=dict(kind='intersection',ids=[1,2],layer='CUT_OUT',point=[20,0],owners=[[0],[1]])
+        after=[dict(cs[0],_guard_keys=[0,2],closed=False),cs[1]]
+        # The old source keys survive in the merged chain.
+        new=dict(old,owners=[[0,2],[1]])
+        findings=regressions(cs,after,[old],[new],allow_closing=True)
+        self.assertNotIn('intersection',{f['kind'] for f in findings})
+        other=dict(new,owners=[[0,2],[0,2]])
+        self.assertIn('intersection',{f['kind'] for f in regressions(cs,after,[old],[other],allow_closing=True)})
     def test_duplicate_defects_match_one_to_one(self):
         cs=identify([square(1)]);i=dict(kind='intersection',ids=[1],layer='CUT_OUT',point=[0,0])
         self.assertEqual(len(regressions(cs,cs,[i],[i,i])),1)
+    def test_existing_overlap_resampling_is_not_a_new_defect(self):
+        from vector_audit import audit
+        before=identify([path(1,[(0,0),(10,0),(20,1)],False),path(1,[(2,0),(8,0),(15,-1)],False)])
+        after=copy.deepcopy(before)
+        after[1]['segments']=path(1,[(2,0),(3,0),(4,0),(5,0),(6,0),(7,0),(8,0),(15,-1)],False)['segments']
+        old=audit(before,tolerance=.005)['issues'];new=audit(after,tolerance=.005)['issues']
+        self.assertGreater(sum(i['kind']=='overlap' for i in new),sum(i['kind']=='overlap' for i in old))
+        self.assertFalse(regressions(before,after,old,new))
+    def test_overlap_extension_and_other_subpath_are_rejected(self):
+        cs=identify([square(1),square(1,20),square(1,40)])
+        old=dict(kind='overlap',layer='CUT_OUT',ids=[1],owners=[[0],[1]],point=[5,0],overlap_span=[[2,0],[8,0]])
+        for span,owners in [([[7,0],[9,0]],[[0],[1]]),([[3,0],[7,0]],[[0],[2]])]:
+            new=dict(old,point=[5,0],overlap_span=span,owners=owners)
+            self.assertTrue(regressions(cs,cs,[old],[new],allowance=.001))
+    def test_overlap_gap_not_masked_by_matching_endpoints(self):
+        from corel_alpha.geometry_guard import covered_overlap
+        self.assertFalse(covered_overlap([[0,0],[10,0]],[[[0,0],[4,0]],[[6,0],[10,0]]],.001))
+        self.assertTrue(covered_overlap([[0,0],[10,0]],[[[0,0],[4,0]],[[4,0],[10,0]]],.001))
+    def test_crossing_on_old_overlap_is_inherited_but_new_crossing_is_rejected(self):
+        cs=identify([square(1),square(1,20)])
+        old=dict(kind='overlap',layer='CUT_OUT',ids=[1],owners=[[0],[1]],point=[5,0],overlap_span=[[2,0],[8,0]])
+        new=dict(old,kind='intersection',point=[3,0]);new.pop('overlap_span')
+        self.assertFalse(regressions(cs,cs,[old],[new],allowance=.001))
+        self.assertTrue(regressions(cs,cs,[old],[dict(new,point=[9,0])],allowance=.001))
+    def test_rounded_subarc_requires_exact_overlap_anchor_and_full_control_match(self):
+        from corel_alpha.geometry_guard import rounded_overlap_continuations,covered_overlap
+        a=path(1,[(10,0),(11,0)],False);b=copy.deepcopy(a)
+        a['segments'].insert(0,['B',[[0,0],[0,10],[10,10],[10,0]]])
+        # Exact right half of the same cubic, with Corel-like coordinate rounding.
+        b['segments'].insert(0,['B',[[5,7.5],[7.5,7.50005],[10,5],[10,0]]])
+        anchors=[[[10,0],[11,0]]]
+        spans=rounded_overlap_continuations(a,b,anchors)
+        self.assertTrue(spans);self.assertTrue(covered_overlap([[5,7.5],[5.00001,7.5]],spans,.0051))
+        self.assertFalse(rounded_overlap_continuations(a,b,[[[20,0],[21,0]]]))
+        b['segments'][0][1][1][1]+=.01
+        self.assertFalse(rounded_overlap_continuations(a,b,anchors))
     def test_concave_bbox_does_not_count_as_nesting(self):
         outer=path(1,[(0,0),(10,0),(10,2),(2,2),(2,10),(0,10),(0,0)])
         self.assertEqual(nesting(identify([outer,square(2,5,5,1)])),set())

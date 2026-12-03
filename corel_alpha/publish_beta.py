@@ -161,7 +161,7 @@ def verify_stabilization(info,folder=None):
     from corel_alpha.aspire_check import model_digest,compare_roundtrip
     folder=Path(folder) if folder is not None else ROOT/'build/stabilization'
     report=json.loads((folder/'report.json').read_text(encoding='utf-8'))
-    required={'ark','aluminum','snowman','curl'}
+    required={'ark','aluminum','snowman','curl','ark_layout'}
     if report.get('status')!='passed' or report.get('version')!=info['version']:
         raise ValueError('Stabilization suite is missing, failed, or for another version')
     if report.get('runtime_sha256')!=runtime_digest() or report.get('installer_sha256')!=info['sha256']:
@@ -172,7 +172,7 @@ def verify_stabilization(info,folder=None):
         raise ValueError('Automatic tests were not verified')
     cases={c['name']:c for c in report['cases']}
     if set(cases)!=required or any(c['status']!='passed' or not c.get('route_geometry_identical') or not c.get('postcheck_complete') or not c.get('route_check',{}).get('stable_baseline_verified') for c in cases.values()):
-        raise ValueError('Complete geometry and route verification is required for all four drawings')
+        raise ValueError('Complete geometry and route verification is required for all five drawings')
     aspire=json.loads((folder/'aspire-verification.json').read_text(encoding='utf-8'))
     observed={c['name']:c for c in aspire['cases']}
     if aspire.get('status')!='passed' or aspire.get('version')!=info['version'] or set(observed)!=required:

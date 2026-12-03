@@ -67,6 +67,81 @@ def nesting(contours,cancelled=None):
         active.append(c)
     return relations
 
+def covered_overlap(span,previous,radius):
+    """Prove the entire new interval lies in the old intervals' capsules.
+
+    A continuous old overlap can yield many spans after DXF subdivision. Point
+    counts are not multiplicity; ownership is checked by the caller instead.
+    """
+    a,b=span;v=[b[k]-a[k] for k in (0,1)];vv=sum(x*x for x in v)
+    if vv<1e-24:return False
+    intervals=[]
+    for c,d in previous:
+        w=[d[k]-c[k] for k in (0,1)];ww=sum(x*x for x in w)
+        if ww<1e-24:continue
+        q=[a[k]-c[k] for k in (0,1)]
+        # Intersection with the rectangle between the two endpoint circles.
+        low,high=0.,1.
+        for value,slope,minimum,maximum in (
+            (sum(q[k]*w[k] for k in (0,1)),sum(v[k]*w[k] for k in (0,1)),0.,ww),
+            (q[0]*w[1]-q[1]*w[0],v[0]*w[1]-v[1]*w[0],-radius*math.sqrt(ww),radius*math.sqrt(ww))):
+            if abs(slope)<1e-24:
+                if not minimum-1e-12<=value<=maximum+1e-12:high=-1.;break
+            else:
+                x,y=sorted(((minimum-value)/slope,(maximum-value)/slope));low=max(low,x);high=min(high,y)
+        if low<=high:intervals.append((low,high))
+        for p in (c,d):
+            q=[a[k]-p[k] for k in (0,1)];dot=sum(q[k]*v[k] for k in (0,1));cc=sum(x*x for x in q)-radius*radius
+            disc=dot*dot-vv*cc
+            if disc>=0:
+                root=math.sqrt(disc);low=max(0.,(-dot-root)/vv);high=min(1.,(-dot+root)/vv)
+                if low<=high:intervals.append((low,high))
+    end=0.
+    for low,high in sorted(intervals):
+        if low>end+1e-10:return False
+        end=max(end,high)
+        if end>=1.-1e-10:return True
+    return False
+
+
+def rounded_overlap_continuations(a,b,anchors):
+    """Recognise a rounded cubic subarc adjoining an existing exact overlap.
+
+    Corel Boolean results may contain the same cubic twice, with a trimmed
+    continuation rounded to 0.0001 mm. Its crossing sample count is unstable.
+    This is deliberately independent of the machining/join tolerance: both
+    the full control hull and an adjoining *existing* overlap must match.
+    """
+    import numpy as np
+    from vector_audit import flatten
+    precision=.0001;result=[]
+    def nearest(ps,p):
+        z=np.asarray(ps,dtype=float)-p
+        c=np.array([z[0],3*(z[1]-z[0]),3*(z[2]-2*z[1]+z[0]),z[3]-3*z[2]+3*z[1]-z[0]])
+        terms=[np.polynomial.polynomial.polymul(c[:,k],[c[1,k],2*c[2,k],3*c[3,k]]) for k in (0,1)]
+        roots=np.polynomial.polynomial.polyroots(np.polynomial.polynomial.polyadd(*terms))
+        ts=[0.,1.]+[float(v.real) for v in roots if abs(v.imag)<1e-8 and 0<v.real<1]
+        return min(ts,key=lambda t:np.linalg.norm(sum(c[i]*t**i for i in range(4))))
+    def split(ps,t):
+        rows=[np.asarray(ps)]
+        for _ in range(3):rows.append((1-t)*rows[-1][:-1]+t*rows[-1][1:])
+        return [r[0] for r in rows],[r[-1] for r in reversed(rows)]
+    for ka,pa in a['segments']:
+        if ka!='B':continue
+        for kb,pb in b['segments']:
+            if kb!='B':continue
+            for full,part in ((pa,pb),(pb,pa)):
+                # Only a continuation connected to an already diagnosed overlap.
+                if not any(covered_overlap([p,[p[0]+1e-8,p[1]]],anchors,precision) for p in (part[0],part[-1])):continue
+                t0,t1=nearest(full,part[0]),nearest(full,part[-1])
+                if abs(t1-t0)<1e-10:continue
+                lo,hi=sorted((t0,t1));left,_=split(full,hi);_,trimmed=split(left,lo/hi)
+                if t1<t0:trimmed.reverse()
+                if max(math.dist(p,q) for p,q in zip(trimmed,part))>precision:continue
+                pts=flatten(part,.001);result.extend(zip(pts,pts[1:]));break
+    return result
+
+
 def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=False,cancelled=None):
     old={keys(c):c for c in before if not excluded_from_check(c)}
     new={keys(c):c for c in after if not excluded_from_check(c)}
@@ -84,14 +159,36 @@ def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=
         if c['closed']!=d['closed'] and (c['closed'] or not allow_closing):add('closed',[k])
         if c['closed'] and abs(area(c))>1e-12 and (not d['segments'] or abs(area(d))<=1e-12):add('collapsed',[k])
     # Compare one-to-one, with ownership: an old defect nearby cannot mask two new ones.
-    previous=defaultdict(list)
+    previous=defaultdict(list);overlaps=defaultdict(list);continuations={}
+    def owner(i):return (i['layer'],tuple(sorted(i['ids'])),tuple(sorted(map(tuple,i.get('owners',[])))))
+    def point_key(i):return (i['kind'],i['layer'],() if i.get('owners') or (allow_closing and i['kind']=='open') else tuple(sorted(i['ids'])))
+    def same_sources(a,b):
+        x,y=a.get('owners'),b.get('owners')
+        if not x or not y:return not x and not y
+        # A joined path owns the union of its input paths. An inherited defect
+        # must still belong to those inputs, not merely a nearby object ID.
+        return any(all(set(p)<=set(q) for p,q in zip(x,pair)) for pair in (y,list(reversed(y))))
     for i in old_issues:
-        if i['kind'] in CRITICAL:previous[(i['kind'],i['layer'],tuple(sorted(i['ids'])) if not (allow_closing and i['kind']=='open') else ())].append(i['point'])
+        if i['kind'] in CRITICAL:previous[point_key(i)].append(i)
+        if i['kind']=='overlap' and i.get('owners') and i.get('overlap_span'):overlaps[owner(i)].append(i['overlap_span'])
     for i in new_issues:
         if i['kind'] not in CRITICAL:continue
-        bucket=previous[(i['kind'],i['layer'],tuple(sorted(i['ids'])) if not (allow_closing and i['kind']=='open') else ())];n=min(range(len(bucket)),key=lambda j:math.dist(bucket[j],i['point']),default=None)
-        if n is not None and math.dist(bucket[n],i['point'])<=allowance:bucket.pop(n);continue
-        affected=[k for k,c in new.items() if c['layer']==i['layer'] and (set(c.get('source_ids',[c['id']]))&set(i['ids']))]
+        if i['kind']=='overlap' and i.get('overlap_span') and covered_overlap(i['overlap_span'],overlaps[owner(i)],allowance):continue
+        # Crossing candidates within a previously coincident interval are the
+        # same inherited defect, not a new loop caused by changed subdivision.
+        if i['kind']=='intersection' and overlaps[owner(i)]:
+            p=i['point'];probe=[p,[p[0]+1e-8,p[1]]]
+            if covered_overlap(probe,overlaps[owner(i)],allowance):continue
+            o=owner(i)
+            if o not in continuations:
+                pair=o[2]
+                continuations[o]=rounded_overlap_continuations(old[pair[0]],old[pair[1]],overlaps[o]) if len(pair)==2 and pair[0]!=pair[1] and all(k in old for k in pair) else []
+            if covered_overlap(probe,continuations[o],min(allowance,.005)+.0001):continue
+        bucket=previous[point_key(i)];n=min((j for j in range(len(bucket)) if same_sources(bucket[j],i)),key=lambda j:math.dist(bucket[j]['point'],i['point']),default=None)
+        interval_checked=i['kind']=='overlap' and i.get('overlap_span') and overlaps[owner(i)]
+        if not interval_checked and n is not None and math.dist(bucket[n]['point'],i['point'])<=allowance:bucket.pop(n);continue
+        ownership={tuple(k) for k in i.get('owners',[])}
+        affected=[k for k,c in new.items() if c['layer']==i['layer'] and (k in ownership if ownership else (set(c.get('source_ids',[c['id']]))&set(i['ids'])))]
         if affected:add(i['kind'],affected,i['point'])
     old_rel=nesting(before,cancelled);new_rel=nesting(after,cancelled)
     # Only existing closed paths: closing an open chain is intentional in the join stage.

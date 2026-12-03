@@ -15,11 +15,74 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace CorelDXFAlpha {
+    // One window owns progress, the optional final decision and the outcome.
+    // ShowDialog keeps Corel's UI dispatcher pumping while disabling edits.
+    public sealed class ExportProgressWindow : Window {
+        TextBlock heading,stage,timing;
+        TextBox details;
+        ProgressBar progress;
+        Button primary,secondary,folder,journal;
+        DispatcherTimer clock;
+        Stopwatch elapsed=Stopwatch.StartNew();
+        TaskCompletionSource<bool> decision;
+        bool completed,cancelRequested;
+        string outputPath,jobPath;
+        public event Action CancelRequested;
+        public ExportProgressWindow() {
+            Title="CorelDXF — экспорт DXF";Width=660;Height=520;MinWidth=520;MinHeight=400;
+            WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+            Background=new SolidColorBrush(Color.FromRgb(35,43,50));Foreground=Brushes.White;
+            var root=new Grid {Margin=new Thickness(22)};Content=root;
+            for(int i=0;i<5;i++)root.RowDefinitions.Add(new RowDefinition {Height=i==3?new GridLength(1,GridUnitType.Star):GridLength.Auto});
+            heading=new TextBlock {Text="Подготовка экспорта",FontSize=22,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,14)};root.Children.Add(heading);
+            stage=new TextBlock {Text="Чтение чертежа…",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)};Grid.SetRow(stage,1);root.Children.Add(stage);
+            var meter=new StackPanel();Grid.SetRow(meter,2);root.Children.Add(meter);
+            progress=new ProgressBar {Height=16,IsIndeterminate=true,Maximum=100};meter.Children.Add(progress);
+            timing=new TextBlock {Text="Время: 0:00 · показан текущий этап",Margin=new Thickness(0,6,0,12),Foreground=Brushes.LightGray};meter.Children.Add(timing);
+            details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Подготовка кривых → дубли → сепарация мусора → соединение → упрощение → порядок пути по слоям → запись DXF → обратная проверка."};Grid.SetRow(details,3);root.Children.Add(details);
+            var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,16,0,0)};Grid.SetRow(buttons,4);root.Children.Add(buttons);
+            folder=MakeButton("Папка DXF");folder.Visibility=Visibility.Collapsed;folder.Click+=(s,e)=>{if(!String.IsNullOrEmpty(outputPath))Process.Start("explorer.exe","/select,\""+outputPath+"\"");};buttons.Children.Add(folder);
+            journal=MakeButton("Журнал");journal.Visibility=Visibility.Collapsed;journal.Click+=(s,e)=>{if(Directory.Exists(jobPath))Process.Start("explorer.exe",jobPath);};buttons.Children.Add(journal);
+            primary=MakeButton("Сохранить DXF");primary.Visibility=Visibility.Collapsed;primary.Click+=(s,e)=>Decide(true);buttons.Children.Add(primary);
+            secondary=MakeButton("Отменить");secondary.Click+=(s,e)=>{if(completed)Close();else RequestCancel();};buttons.Children.Add(secondary);
+            Closing+=(s,e)=>{if(!completed){e.Cancel=true;RequestCancel();}};
+            clock=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};clock.Tick+=(s,e)=>timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss")+" · показан текущий этап";clock.Start();
+            Closed+=(s,e)=>clock.Stop();
+        }
+        static Button MakeButton(string text){return new Button {Content=text,Padding=new Thickness(12,7,12,7),Margin=new Thickness(6,0,0,0),MinWidth=90};}
+        public void Report(string message,int done,int total,string layer) {
+            if(completed||decision!=null||cancelRequested)return;
+            stage.Text=message+(String.IsNullOrEmpty(layer)?"":"\nСлой: "+layer);
+            bool known=total>0&&done>=0&&done<=total;progress.IsIndeterminate=!known;
+            if(known){progress.Value=100.0*done/total;stage.Text+=" · "+done+" / "+total;}
+        }
+        public Task<bool> ConfirmAsync(string message) {
+            if(cancelRequested)return Task.FromResult(false);
+            heading.Text="Проверка перед сохранением";stage.Text="DXF проверен. Требуется ваше решение.";
+            progress.IsIndeterminate=false;progress.Value=100;details.Text=message;
+            primary.Visibility=Visibility.Visible;primary.IsDefault=false;secondary.Content="Не сохранять";
+            decision=new TaskCompletionSource<bool>();return decision.Task;
+        }
+        void Decide(bool accepted){var pending=decision;if(pending==null)return;decision=null;primary.Visibility=Visibility.Collapsed;secondary.Content="Отменить";heading.Text="Сохранение DXF";progress.IsIndeterminate=true;pending.TrySetResult(accepted);}
+        public void RequestCancel() {
+            if(completed||cancelRequested)return;cancelRequested=true;
+            stage.Text="Отмена: ожидаем безопасного завершения текущего этапа…";secondary.IsEnabled=false;
+            Decide(false);if(CancelRequested!=null)CancelRequested();
+        }
+        public void Finish(bool success,bool wasCancelled,string message,string information,string path,string job) {
+            completed=true;clock.Stop();elapsed.Stop();
+            heading.Text=success?"Экспорт завершён":wasCancelled?"Экспорт отменён":"Экспорт не завершён";
+            stage.Text=message;progress.IsIndeterminate=false;progress.Value=success?100:0;
+            timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss");details.Text=information;
+            outputPath=path;jobPath=job;folder.Visibility=success?Visibility.Visible:Visibility.Collapsed;journal.Visibility=Directory.Exists(job)?Visibility.Visible:Visibility.Collapsed;
+            primary.Visibility=Visibility.Collapsed;secondary.Content="Закрыть";secondary.IsEnabled=true;secondary.IsDefault=true;
+        }
+    }
     public class UserActionRequiredException : InvalidOperationException {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.13";
+        const string Version="0.15.14";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -31,6 +94,9 @@ namespace CorelDXFAlpha {
         List<object[]> zeroRestore=new List<object[]>();
         List<object[]> zeroArchives=new List<object[]>();
         Window helpWindow;
+        ExportProgressWindow exportWindow;
+        DispatcherTimer exportProgressTimer;
+        Dictionary<string,object> exportOutcome;
         TextBlock updateStatus;
         bool checkingUpdates,startedUpdateCheck;
         string updateJob;
@@ -567,7 +633,7 @@ namespace CorelDXFAlpha {
             File.WriteAllText(Path.Combine(Home,"cutting-settings.json"),json.Serialize(new Dictionary<string,object>{{"profile",cuttingProfile.SelectedIndex},{"join_enabled",joinEnabled.IsChecked==true},{"join_tolerance",joinBudget},{"route_enabled",routeEnabled.IsChecked==true},{"film_layers",false},{"separate_trash",separateTrash.IsChecked==true},{"separate_near",separateNear.IsChecked==true},{"optimize",optimized.IsChecked==true}}));
             dynamic doc=app.ActiveDocument;int page=(int)doc.ActivePage.Index;
             string source=(string)doc.FullFileName;
-            if(mode=="export"&&String.IsNullOrWhiteSpace(source))throw new InvalidOperationException("Сначала сохраните CDR, чтобы выбрать папку DXF.");
+            if(mode=="export"&&String.IsNullOrWhiteSpace(source))throw new UserActionRequiredException("Сначала сохраните CDR с нужным именем, затем повторите экспорт. DXF будет создан рядом с ним.");
             foreach(dynamic master in doc.MasterPage.Layers){if(!IncludeLayer(master))continue;foreach(dynamic shape in master.Shapes)if((bool)shape.Visible&&(int)shape.Type!=9)throw new InvalidDataException("Объекты мастер-страницы пока не поддерживаются.");}
             double scale=Number(app.ConvertUnits(1,doc.Unit,3));serial=textCount=readShapes=skippedBitmaps=convertedShapes=0;excludedObjects=new List<object>();contours=new List<object>();scratch=null;captureFromDisk=false;
             checkedDocument=doc;checkedPage=page;checkedScale=scale;
@@ -650,9 +716,10 @@ namespace CorelDXFAlpha {
             if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=page)throw new InvalidOperationException("Документ или страница изменились во время чтения. Повторите операцию.");
             if(infoOmitted){
                 AddLog("Слой INFO пропущен: CorelDRAW не смог подготовить временную копию. Режущие слои прочитаны полностью.");
-                if(mode=="export"&&!acceptInfoOmission){
-                    if(MessageBox.Show("CorelDRAW не смог подготовить временную копию. Слой INFO (подписи и изображения) не войдёт в DXF. Продолжить экспорт режущих слоёв без INFO?","CorelDXF Beta",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)
-                        throw new OperationCanceledException("Экспорт отменён. DXF не изменён.");
+                if(mode=="export"){
+                    // This omission belongs to the single final review, after
+                    // the complete cutting geometry has been validated.
+                    excludedObjects.Add(new Dictionary<string,object>{{"id",0},{"layer","INFO"},{"reason","INFO исключён: CorelDRAW не смог подготовить временную копию этого слоя"}});
                     acceptInfoOmission=true;
                 }
             }
@@ -1125,19 +1192,36 @@ namespace CorelDXFAlpha {
             File.WriteAllText(Path.Combine(job,"geometry.json"),json.Serialize(packet));
             string result=Path.Combine(job,"result.json");if(File.Exists(result))File.Delete(result);
             var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
-            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];}catch{}};
+            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null);}}catch{}};
             timer.Start();
             try {
                 using(var process=StartWorker(false)){
                     await Task.Run(()=>{if(!process.WaitForExit(600000)){process.Kill();throw new TimeoutException("Обработчик не завершился за 10 минут. Corel не остановлен.");}});
                     VerifyCorelThread("worker.return");
-                    if(cancelled)throw new OperationCanceledException("Операция отменена.");
-                    if(process.ExitCode!=0){var state=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));throw new InvalidOperationException((string)state["message"]);}
+                    if(process.ExitCode!=0){var state=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));if(cancelled||Convert.ToString(state["state"])=="cancelled")throw new OperationCanceledException((string)state["message"]);throw new InvalidOperationException((string)state["message"]);}
                 }
-                return json.Deserialize<Dictionary<string,object>>(ReadSharedText(result));
+                var response=json.Deserialize<Dictionary<string,object>>(ReadSharedText(result));
+                // A late cancellation cannot undo an already published file.
+                if(cancelled&&!response.ContainsKey("saved_dxf"))throw new OperationCanceledException("Операция отменена. DXF не изменён.");
+                return response;
             }finally{timer.Stop();}
         }
-        void Run(string mode){StartOnCorelThread(()=>RunOnUi(mode));}
+        Task<bool> ConfirmExport(string message) {
+            if(exportWindow!=null)return exportWindow.ConfirmAsync(message);
+            return Task.FromResult(MessageBox.Show(message,"CorelDXF — проверка перед экспортом",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes);
+        }
+        void Run(string mode){StartOnCorelThread(()=>{
+            if(mode!="export"){RunOnUi(mode);return;}
+            if(busy||exportWindow!=null)return;
+            exportWindow=new ExportProgressWindow();exportOutcome=null;cancelled=false;job=null;
+            IntPtr owner=Process.GetCurrentProcess().MainWindowHandle;
+            if(owner!=IntPtr.Zero)new System.Windows.Interop.WindowInteropHelper(exportWindow).Owner=owner;
+            exportWindow.CancelRequested+=()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"cancel");};
+            exportProgressTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
+            string last=null;exportProgressTimer.Tick+=(s,e)=>{if(status.Text!=last){last=status.Text;exportWindow.Report(last,-1,0,null);}};exportProgressTimer.Start();
+            exportWindow.ContentRendered+=(s,e)=>Dispatcher.BeginInvoke(new Action(()=>{if(cancelled)exportWindow.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
+            try{exportWindow.ShowDialog();}finally{exportProgressTimer.Stop();exportProgressTimer=null;exportWindow=null;}
+        });}
         async void RunOnUi(string mode) {
             if(busy)return;
             Busy(true);cancelled=false;acceptInfoOmission=false;job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);log.Clear();summary.Text="";mail.IsEnabled=false;
@@ -1215,10 +1299,10 @@ namespace CorelDXFAlpha {
                     if(rr.ContainsKey("travel_before_mm"))AddLog("Расчётный холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");
                 }
                 if(result.ContainsKey("blocked_export")) {
-                    ShowIssues(result);status.Text=(string)result["message"];return;
+                    exportOutcome=result;ShowIssues(result);status.Text=(string)result["message"];return;
                 }
                 if(result.ContainsKey("needs_confirmation")){
-                    if(MessageBox.Show((string)result["message"],previewZeros?"CorelDXF — найдено безопасное исправление":"CorelDXF — проверка перед экспортом",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes){status.Text="Экспорт не подтверждён. DXF не изменён.";return;}
+                    if(!await ConfirmExport((string)result["message"])){cancelled=true;status.Text="Экспорт не подтверждён. DXF не изменён.";return;}
                     string stage=(string)result["confirmation_stage"];string acceptance=stage=="DXF"?"post_warnings_accepted":stage=="review"?"review_accepted":"warnings_accepted";
                     if(packet.ContainsKey(acceptance))throw new InvalidOperationException("Повторное подтверждение не принято. DXF не сохранён.");
                     if(previewZeros) {
@@ -1230,6 +1314,7 @@ namespace CorelDXFAlpha {
                     if(result.ContainsKey("needs_confirmation"))throw new InvalidOperationException("Повторный запрос остановлен. DXF не опубликован; повторите экспорт.");
                 }
                 result["duplicates_moved"]=moved;result["near_duplicates_moved"]=nearMoved;result["trash_moved"]=trash;result["zeros_moved"]=zeroMoved;File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
+                exportOutcome=result;
                 summary.Text="Контуры: "+result["contours"]+" · сегменты: "+result["segments_before"]+" → "+result["segments_after"];
                 if(result.ContainsKey("dxf_geometry")){var dg=(Dictionary<string,object>)result["dxf_geometry"];summary.Text="Контуры: "+result["contours"]+" · вершины DXF: "+dg["vertices"]+" · дуговые участки: "+dg["arcs"];
                     if(result.ContainsKey("arc_fallback")){var af=(Dictionary<string,object>)result["arc_fallback"];if(Convert.ToInt32(af["objects"])>0)AddLog("Повторная запись "+af["objects"]+" объектов: "+((string)af["method"]=="refined_arcs"?"дуги с более строгим допуском":"резервные отрезки")+"; допуск "+af["tolerance_mm"]+" мм.");}}
@@ -1257,7 +1342,21 @@ namespace CorelDXFAlpha {
                 TracePhase("run.done");
             }catch(OperationCanceledException ex){status.Text=ex.Message;AddLog(ex.Message);}
             catch(Exception ex){Failure(ex);}
-            finally{Busy(false);mail.IsEnabled=job!=null;}
+            finally{
+                Busy(false);mail.IsEnabled=job!=null;
+                if(mode=="export"&&exportWindow!=null){
+                    bool saved=exportOutcome!=null&&exportOutcome.ContainsKey("saved_dxf");
+                    string path=saved?(string)exportOutcome["saved_dxf"]:null;
+                    var lines=new List<string>();
+                    if(saved){lines.Add("Файл: "+path);if(exportOutcome.ContainsKey("backup")&&exportOutcome["backup"]!=null)lines.Add("Резервная копия: "+exportOutcome["backup"]);lines.Add(summary.Text);}
+                    if(exportOutcome!=null){
+                        if(exportOutcome.ContainsKey("issue_counts")){var counts=(Dictionary<string,object>)exportOutcome["issue_counts"];var notes=new List<string>();foreach(var item in counts)notes.Add(IssueName(item.Key)+": "+item.Value);lines.Add("Замечания геометрии и DXF: "+(notes.Count>0?String.Join("; ",notes.ToArray()):"нет"));}
+                        if(exportOutcome.ContainsKey("route_report")){var rr=exportOutcome["route_report"] as Dictionary<string,object>;if(rr!=null&&rr.ContainsKey("travel_before_mm"))lines.Add("Холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");}
+                    }
+                    if(job!=null)lines.Add("Журнал: "+job);
+                    exportWindow.Finish(saved,cancelled,status.Text,String.Join("\n\n",lines.ToArray()),path,job);
+                }
+            }
         }
         async void SendReport() {
             if(busy||job==null)return;mail.IsEnabled=false;

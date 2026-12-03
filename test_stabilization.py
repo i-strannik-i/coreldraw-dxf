@@ -60,7 +60,7 @@ class StabilizationTests(unittest.TestCase):
             root=Path(tmp);out=root/'build/stabilization';out.mkdir(parents=True)
             fixtures=root/'local_regression';fixtures.mkdir();(fixtures/'manifest.json').write_text('{}')
             cases=[];seen=[]
-            for name in ['ark','aluminum','snowman','curl']:
+            for name in ['ark','aluminum','snowman','curl','ark_layout']:
                 d=out/(name+'.dxf');d.write_bytes(b'checked DXF')
                 cases.append(dict(name=name,status='passed',route_geometry_identical=True,postcheck_complete=True,route_check={'stable_baseline_verified':True},dxf=str(d),closed=2,open=0))
                 seen.append(dict(name=name,dxf_sha256=digest(d),closed=2,open=0,dimensions_checked=True,visual_checked=True))
