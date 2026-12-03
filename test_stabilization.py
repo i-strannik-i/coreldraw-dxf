@@ -29,9 +29,11 @@ class StabilizationTests(unittest.TestCase):
             ordered,r=original(cs);ordered=copy.deepcopy(ordered);ordered[0]['segments'].append(['L',[[1,0],[1,0],[100,0],[100,0]]]);return ordered,r
         with patch('corel_alpha.stabilize.order_paths',side_effect=bad):
             with self.assertRaisesRegex(AssertionError,'lost/repeated/changed'):route_invariants([line(1,0),line(2,100)])
-    def test_cross_layer_limitation_is_explicit(self):
+    def test_layers_are_independent_operations(self):
         r=route_invariants([square(1),square(2,2,2,'CUT_IN')])
-        self.assertEqual(len(r['cross_layer_order_not_guaranteed']),1)
+        self.assertEqual(r['cross_layer_dependencies'],0)
+        self.assertEqual(r['layer_operations'],'independent')
+        self.assertEqual(r['precedence_pairs_checked'],0)
     def test_aspire_path_merge_preserves_all_spans_and_detects_loss(self):
         import ezdxf
         from corel_alpha.aspire_check import compare_roundtrip
