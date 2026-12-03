@@ -41,7 +41,7 @@ class SingleExportReviewTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(),b'previous')
 
 class ArcFallbackTests(unittest.TestCase):
-    def run_case(self,folder,persist=False,precision=False):
+    def run_case(self,folder,persist=False,precision=False,force_lines=False):
         import ezdxf
         from corel_alpha.worker import process
         k=.5522847498307936
@@ -54,26 +54,34 @@ class ArcFallbackTests(unittest.TestCase):
         (Path(folder)/'geometry.json').write_text(json.dumps(packet))
         bad=dict(complete=True,issues=[dict(kind='intersection',ids=[1],layer='CUT_ON',point=[5,5],approx=False)])
         good=dict(complete=True,issues=[])
-        with patch('vector_audit.audit',side_effect=([bad]*4 if persist else [bad,bad,good] if precision else [bad,good])):
+        with patch('vector_audit.audit',side_effect=([bad]*4 if persist else [bad,bad,bad,good] if force_lines else [bad,bad,good] if precision else [bad,good])):
             result=process(folder)
         entities=list(ezdxf.readfile(Path(folder)/'drawing.dxf').modelspace())
         return result,entities,packet
-    def test_retry_removes_only_affected_arcs_and_preserves_color(self):
+    def test_retry_refines_affected_arcs_and_preserves_color(self):
         with tempfile.TemporaryDirectory() as folder:
             result,entities,packet=self.run_case(folder)
             self.assertEqual(result['arc_fallback']['objects'],1)
-            self.assertFalse(entities[0].has_arc)
+            self.assertTrue(entities[0].has_arc)
             self.assertTrue(entities[1].has_arc)
             self.assertEqual([e.rgb for e in entities],[(20,40,60)]*2)
             self.assertTrue(result['postcheck']['complete'])
-    def test_refines_precision_when_lines_at_original_tolerance_fail(self):
+    def test_refines_precision_without_flattening_whole_contours(self):
         with tempfile.TemporaryDirectory() as folder:
             result,entities,packet=self.run_case(folder,precision=True)
             self.assertEqual(result['arc_fallback']['attempts'],3)
             self.assertLessEqual(result['arc_fallback']['tolerance_mm'],.005)
             self.assertTrue(result['postcheck']['complete'])
-            self.assertFalse(entities[0].has_arc)
+            self.assertTrue(entities[0].has_arc)
             self.assertTrue(entities[1].has_arc)
+    def test_lines_are_only_last_resort_and_unaffected_arcs_remain(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result,entities,packet=self.run_case(folder,force_lines=True)
+            self.assertEqual(result['arc_fallback']['attempts'],4)
+            self.assertEqual(result['arc_fallback']['method'],'bounded_lines')
+            self.assertFalse(entities[0].has_arc);self.assertTrue(entities[1].has_arc)
+            self.assertEqual(result['dxf_geometry']['vertices'],sum(len(e) for e in entities))
+            self.assertEqual(result['dxf_geometry']['arcs'],sum(sum(abs(p[4])>1e-14 for p in e) for e in entities))
     def test_persistent_defect_still_blocks_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'arc_alpha.dxf';target.write_bytes(b'previous')

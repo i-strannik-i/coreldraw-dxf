@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.12'
+VERSION = '0.15.13'
 
 
 def atomic_json(path, value):
@@ -253,15 +253,15 @@ def process(job):
         output=job/'drawing.dxf'
         fallback_keys=set()
         baseline_dxf=[c for c in contours if not excluded_from_check(c)]
-        retry_tolerances=[export_tolerance,export_tolerance,min(export_tolerance,check_tolerance),min(export_tolerance,check_tolerance/5)]
-        for attempt, retry_tolerance in enumerate(retry_tolerances):
+        retry_steps=[(export_tolerance,profile['arcs']),(export_tolerance/5,profile['arcs']),(min(export_tolerance/10,check_tolerance),profile['arcs']),(min(export_tolerance/50,check_tolerance/5),False)]
+        for attempt, (retry_tolerance,retry_arcs) in enumerate(retry_steps):
             if attempt:
                 model.delete_all_entities()
             for c,name in zip(contours,routes):
-                progress('Запись контуров' if not attempt else 'Повторная запись проблемных контуров отрезками',layer=c['layer'])
+                progress('Запись контуров' if not attempt else 'Уточнение проблемных дуг' if retry_arcs else 'Резервная запись проблемных контуров отрезками',layer=c['layer'])
                 color=c.get('rgb',[0,0,0])
                 true_color=(color[0]<<16)|(color[1]<<8)|color[2]
-                arcs=profile['arcs'] and (c['layer'],c['id']) not in fallback_keys
+                arcs=retry_arcs if (c['layer'],c['id']) in fallback_keys else profile['arcs']
                 tolerance=retry_tolerance if (c['layer'],c['id']) in fallback_keys else export_tolerance
                 model.add_lwpolyline(polyline_vertices(c['segments'],c['closed'],tolerance,arcs),format='xyb',close=c['closed'],dxfattribs={'layer':name,'true_color':true_color,'color':nearest_aci(tuple(color))})
             drawing.saveas(output)
@@ -281,18 +281,20 @@ def process(job):
             if any(i['kind']=='zero' for i in post['issues']):
                 raise ValueError('После оптимизации найден нулевой участок. DXF не сохранён.')
             if not defects:break
-            guard_report.extend(dict(d,stage='Запись и чтение DXF',action='retry_previous_contour_with_tighter_lines') for d in defects)
+            guard_report.extend(dict(d,stage='Запись и чтение DXF',action='retry_previous_contour_with_tighter_arcs' if attempt+1<len(retry_steps) and retry_steps[attempt+1][1] else 'retry_previous_contour_with_tighter_lines') for d in defects)
             affected={(i['layer'],sid) for i in defects for sid in i['ids']}
             adjustable={key for c in contours for key in [(c['layer'],c['id'])]
                         if key in affected and any(segment[0]=='B' for segment in c['segments'])}
-            if attempt<len(retry_tolerances)-1 and adjustable:
+            if attempt<len(retry_steps)-1 and adjustable:
                 fallback_keys.update(adjustable)
                 continue
             atomic_json(job/'postcheck-failure.json',dict(new_defects=defects,issues=post['issues']))
             response.update(blocked_export=True,geometry_guard=guard_report,message='Проверка обнаружила ухудшение после записи DXF. Повторная запись затронутых контуров не устранила проблему. Прежний DXF сохранён; новые дефекты доступны в журнале postcheck-failure.json.')
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message=response['message']))
             return response
-        response['arc_fallback']=dict(objects=len(fallback_keys),contours=sum((c['layer'],c['id']) in fallback_keys for c in contours),method='bounded_lines' if fallback_keys else None,tolerance_mm=retry_tolerance if fallback_keys else export_tolerance,attempts=attempt+1)
+        response['arc_fallback']=dict(objects=len(fallback_keys),contours=sum((c['layer'],c['id']) in fallback_keys for c in contours),method=('refined_arcs' if retry_arcs else 'bounded_lines') if fallback_keys else None,tolerance_mm=retry_tolerance if fallback_keys else export_tolerance,attempts=attempt+1)
+        entity_stats=[dict(id=c['id'],layer=c['layer'],source_segments=len(c['segments']),vertices=len(e),arcs=sum(1 for p in e if abs(p[4])>1e-14),refined=(c['layer'],c['id']) in fallback_keys) for c,e in zip(contours,reread.modelspace())]
+        response['dxf_geometry']=dict(vertices=sum(e['vertices'] for e in entity_stats),arcs=sum(e['arcs'] for e in entity_stats),entities=entity_stats)
         response['postcheck']=dict(complete=True,issues=post['issues'],contours=len(final))
         existing={(i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) for i in issues}
         extra=[dict(i,stage='DXF',approx=True) for i in post['issues'] if (i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) not in existing]
@@ -308,10 +310,11 @@ def process(job):
             response.update(needs_confirmation=True,confirmation_stage='review',message=(
                 f"Проверка завершена. Контуров: {len(contours)}; исключено объектов: {len(packet.get('excluded_objects',[]))}.\n"
                 f"Соединений: {join_report.get('joined',0)}; замыканий: {join_report.get('closed',0)}; оставшихся близких стыков: {len(remaining)}.\n"
-                f"Сегменты: {before} → {after}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
+                f"Сегменты исходных кривых: {before} → {after}; вершин DXF: {response['dxf_geometry']['vertices']}, дуговых участков: {response['dxf_geometry']['arcs']}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
                 (f"Найдено нулевых сегментов: {zeros['count']}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.\n\n" if zero_preview and zeros['count'] else "")+
                 f"Остальные замечания исходной геометрии и DXF: {notes}.\n\n"+
                 (f'Защита геометрии: отклонено изменений / повторных записей: {len(guard_report)}. Причины: '+ '; '.join(sorted({d['reason'] for d in guard_report}))+'.\n\n' if guard_report else '')+
+                (f"Запись уточнена для {len(fallback_keys)} объектов: {'дуги' if retry_arcs else 'отрезки'}, допуск {retry_tolerance:g} мм.\n\n" if fallback_keys else '')+
                 ('Что можно сделать:\n'+'\n'.join(suggestions)+'\n\n' if suggestions else '')+
                 ("Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))

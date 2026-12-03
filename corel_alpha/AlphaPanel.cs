@@ -19,7 +19,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.12";
+        const string Version="0.15.13";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -1231,6 +1231,8 @@ namespace CorelDXFAlpha {
                 }
                 result["duplicates_moved"]=moved;result["near_duplicates_moved"]=nearMoved;result["trash_moved"]=trash;result["zeros_moved"]=zeroMoved;File.WriteAllText(Path.Combine(job,"result.json"),json.Serialize(result));
                 summary.Text="Контуры: "+result["contours"]+" · сегменты: "+result["segments_before"]+" → "+result["segments_after"];
+                if(result.ContainsKey("dxf_geometry")){var dg=(Dictionary<string,object>)result["dxf_geometry"];summary.Text="Контуры: "+result["contours"]+" · вершины DXF: "+dg["vertices"]+" · дуговые участки: "+dg["arcs"];
+                    if(result.ContainsKey("arc_fallback")){var af=(Dictionary<string,object>)result["arc_fallback"];if(Convert.ToInt32(af["objects"])>0)AddLog("Повторная запись "+af["objects"]+" объектов: "+((string)af["method"]=="refined_arcs"?"дуги с более строгим допуском":"резервные отрезки")+"; допуск "+af["tolerance_mm"]+" мм.");}}
                 AddLog("Результаты проверки: "+json.Serialize(result["issue_counts"]));
                 if(result.ContainsKey("geometry_guard"))foreach(Dictionary<string,object> detail in (IEnumerable)result["geometry_guard"])AddLog("Защита геометрии · "+detail["stage"]+" · слой "+detail["layer"]+" · объекты "+json.Serialize(detail["ids"])+": "+detail["reason"]+". Небезопасное изменение отклонено.");
                 if(result.ContainsKey("suggestions"))foreach(string suggestion in (IEnumerable)result["suggestions"])AddLog("Решение: "+suggestion);
