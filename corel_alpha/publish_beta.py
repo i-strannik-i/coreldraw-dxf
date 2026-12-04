@@ -161,6 +161,7 @@ def verify_stabilization(info,folder=None):
     from corel_alpha.aspire_check import model_digest,compare_roundtrip,layer_inventory
     from corel_alpha.aspire_check import entities
     from corel_alpha.dxf_topology import adjacent_arc_crossings,tangent_return_contacts
+    from corel_alpha.native_acceptance import check as exact_native_check,reviewed_overlaps
     folder=Path(folder) if folder is not None else ROOT/'build/stabilization'
     report=json.loads((folder/'report.json').read_text(encoding='utf-8'))
     required={'ark','aluminum','snowman','curl','ark_layout'}
@@ -188,6 +189,12 @@ def verify_stabilization(info,folder=None):
             raise ValueError('Aspire imported a different geometry or order: '+name)
         expected=layer_inventory(c['dxf']);checks={v['layer']:v for v in a.get('layer_checks',[])}
         written=entities(c['dxf'])
+        exact=exact_native_check(c['dxf'])
+        source=[]
+        if any(v.get('vector_validator',{}).get('intentional_shared_boundaries') for v in checks.values()):
+            fixture=json.loads((ROOT/'local_regression/manifest.json').read_text(encoding='utf-8'))
+            item=next(v for v in fixture['cases'] if v['name']==name)
+            source=json.loads((ROOT/'local_regression'/item['packet']).read_text(encoding='utf-8-sig'))['contours']
         if adjacent_arc_crossings(written,[dict(id=i,layer=e.dxf.layer) for i,e in enumerate(written)]):
             raise ValueError('Analytic DXF check found a return loop: '+name)
         contacts={(v['layer'],v['entity'],tuple(v['span_indices'])) for v in tangent_return_contacts(written)}
@@ -206,7 +213,8 @@ def verify_stabilization(info,folder=None):
                 raise ValueError('Aspire Vector Validator / loop review is incomplete: '+name+' / '+layer)
             reviewed=validator.get('overlap_point_contacts',[])
             contact_keys={(layer,v.get('entity'),tuple(v.get('span_indices',[]))) for v in reviewed}
-            if len(reviewed)!=validator['overlaps'] or len(contact_keys)!=len(reviewed) or not contact_keys<=contacts:
+            extra_marks=reviewed_overlaps(layer,validator,written,exact,source)
+            if len(reviewed)+extra_marks!=validator['overlaps'] or len(contact_keys)!=len(reviewed) or not contact_keys<=contacts:
                 raise ValueError('Aspire Overlaps require verified point contacts, not shared spans: '+name+' / '+layer)
         if a.get('closed')!=sum(v['closed'] for v in expected.values()) or a.get('open')!=sum(v['open'] for v in expected.values()):
             if not a.get('roundtrip_dxf'):raise ValueError('Unexplained Aspire contour-count change: '+name)

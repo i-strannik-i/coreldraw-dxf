@@ -86,6 +86,38 @@ class StabilizationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'changed'):publish_beta.verify_stabilization(dict(version='test',sha256='changed'),out)
                 (out/'ark.dxf').write_bytes(b'new unverified DXF')
                 with self.assertRaisesRegex(ValueError,'Aspire'):publish_beta.verify_stabilization(dict(version='test',sha256='installer'),out)
+    def test_intentional_shared_boundary_requires_confirmation_and_original_geometry(self):
+        import ezdxf
+        from corel_alpha.native_acceptance import check,reviewed_overlaps
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'shared.dxf';d=ezdxf.new();m=d.modelspace();source=[]
+            for sid,ps in enumerate(([(0,0),(10,0),(10,10),(0,10)],[(10,0),(20,0),(20,10),(10,10)])):
+                m.add_lwpolyline(ps,close=True,dxfattribs={'layer':'CUT_OUT'})
+                source.append(dict(id=sid,layer='CUT_OUT',closed=True,segments=[['L',[a,a,b,b]] for a,b in zip(ps,ps[1:]+ps[:1])]))
+            d.saveas(p);written=list(m);actual=check(p)
+            proof=dict(entities=[0,1],spans=[1,3],user_confirmed=True,confirmation='User explicitly confirmed the shared boundary')
+            self.assertEqual(reviewed_overlaps('CUT_OUT',dict(intentional_shared_boundaries=[proof]),written,actual,source),2)
+            with self.assertRaisesRegex(ValueError,'confirmation'):
+                reviewed_overlaps('CUT_OUT',dict(intentional_shared_boundaries=[dict(proof,user_confirmed=False)]),written,actual,source)
+            with self.assertRaisesRegex(ValueError,'original closed'):
+                reviewed_overlaps('CUT_OUT',dict(intentional_shared_boundaries=[proof]),written,actual,source[:1])
+            with self.assertRaisesRegex(ValueError,'positive-length'):
+                reviewed_overlaps('CUT_OUT',{},written,actual,source)
+
+    def test_native_mixed_contact_requires_measured_intersection_at_open_tip(self):
+        import ezdxf
+        from corel_alpha.native_acceptance import check,reviewed_overlaps
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'contact.dxf';d=ezdxf.new();m=d.modelspace()
+            m.add_lwpolyline([(0,-1.001),(0,0)],dxfattribs={'layer':'CUT_ON'})
+            m.add_lwpolyline([(-1,0,1),(1,0,0)],format='xyb',dxfattribs={'layer':'CUT_ON'})
+            d.saveas(p);written=list(m);actual=check(p)
+            hit=next(i for i in actual['issues'] if i['kind']=='intersection')
+            proof=dict(entities=hit['entities'],spans=hit['spans'],point=hit['point'])
+            self.assertEqual(reviewed_overlaps('CUT_ON',dict(overlap_branch_contacts=[proof]),written,actual,[]),1)
+            with self.assertRaisesRegex(ValueError,'Unproved'):
+                reviewed_overlaps('CUT_ON',dict(overlap_branch_contacts=[dict(proof,point=[99,99])]),written,actual,[])
+
     def test_information_layers_do_not_enter_native_geometry_checks(self):
         import ezdxf
         from corel_alpha.aspire_check import layer_inventory,compare_roundtrip
