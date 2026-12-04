@@ -18,6 +18,8 @@ class SingleExportReviewTests(unittest.TestCase):
             with patch('vector_audit.audit',return_value=post):r=self.run_packet(tmp,p)
             self.assertEqual(r['confirmation_stage'],'review');self.assertTrue(r['postcheck']['complete'])
             self.assertTrue(r['issue_counts'].get('duplicate'));self.assertTrue(r['issue_counts'].get('short'))
+            self.assertIn('Есть замечания',r['verification_summary'])
+            self.assertNotIn('Ошибок не найдено',r['message'])
             self.assertEqual(target.read_bytes(),b'previous')
             p['review_accepted']=True
             with patch('optimize_curves.optimize',side_effect=AssertionError('recalculated after approval')):r=self.run_packet(tmp,p)
@@ -82,6 +84,12 @@ class ArcFallbackTests(unittest.TestCase):
             self.assertFalse(entities[0].has_arc);self.assertTrue(entities[1].has_arc)
             self.assertEqual(result['dxf_geometry']['vertices'],sum(len(e) for e in entities))
             self.assertEqual(result['dxf_geometry']['arcs'],sum(sum(abs(p[4])>1e-14 for p in e) for e in entities))
+            self.assertEqual(result['verification_summary'],'Итоговый DXF проверен. Ошибок не найдено.')
+            self.assertNotIn('новое пересечение',result['message'])
+            self.assertNotIn('0.001',result['message'])
+            self.assertTrue(result['message'].endswith('Сохранить DXF?'))
+            self.assertIn('новое пересечение',result['verification_details'])
+            self.assertIn('отрезки, допуск 0.001 мм',result['verification_details'])
     def test_persistent_defect_still_blocks_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'arc_alpha.dxf';target.write_bytes(b'previous')
@@ -89,5 +97,13 @@ class ArcFallbackTests(unittest.TestCase):
             self.assertTrue(result['blocked_export'])
             self.assertEqual(target.read_bytes(),b'previous')
             self.assertTrue((Path(folder)/'postcheck-failure.json').exists())
+            self.assertNotIn('Ошибок не найдено',result.get('verification_summary',''))
+
+    def test_unfinished_check_cannot_be_reported_clean(self):
+        from corel_alpha.export_review import describe
+        r=dict(contours=1,segments_before=3,segments_after=3,postcheck=dict(complete=False),issue_counts={})
+        summary,message,_=describe(r)
+        self.assertIn('не завершена',summary)
+        self.assertNotIn('Ошибок не найдено',message)
 
 if __name__=='__main__':unittest.main()

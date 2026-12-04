@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.16'
+VERSION = '0.15.17'
 
 
 def atomic_json(path, value):
@@ -333,24 +333,13 @@ def process(job):
         if extra:
             issues.extend(extra);response['issue_counts']=dict(Counter(i['kind'] for i in issues))
             response['marker_groups']=group_markers(issues,.1)
+        from corel_alpha.export_review import describe
+        summary,message,details=describe(response,packet.get('excluded_objects',[]),zeros['count'] if zero_preview else 0)
+        response.update(verification_summary=summary,verification_details=details)
         needs_review=bool(loop_applied or issues or packet.get('excluded_objects') or remaining or guard_report or optimization_rejected or (zero_preview and zeros['count']))
         legacy_accepted=(not loop_applied and not packet.get('require_export_review') and packet.get('warnings_accepted') and (not extra or packet.get('post_warnings_accepted')))
         if needs_review and not legacy_accepted:
-            titles={'intersection':'Пересечения','overlap':'Наложения','duplicate':'Дубли','short':'Короткие сегменты','open':'Открытые контуры','spike':'Возвраты','join_backtracking':'Стык с возвратом','join_different_color':'Стыки разных цветов','join_different_style':'Разное оформление','join_ambiguous':'Неоднозначные стыки','join_validation_rejected':'Стыки не прошли проверку'}
-            totals=Counter(i['kind'] for i in issues)
-            notes='; '.join(f'{titles.get(k,k)}: {n}' for k,n in totals.items()) or 'нет'
-            response.update(needs_confirmation=True,confirmation_stage='review',message=(
-                f"Проверка завершена. Контуров: {len(contours)}; исключено объектов: {len(packet.get('excluded_objects',[]))}.\n"
-                +('Исключения: '+'; '.join(sorted({str(i.get('layer',''))+': '+str(i.get('reason','')) for i in packet.get('excluded_objects',[])}))+'\n' if packet.get('excluded_objects') else '')+
-                f"Соединений: {join_report.get('joined',0)}; замыканий: {join_report.get('closed',0)}; оставшихся близких стыков: {len(remaining)}.\n"
-                f"Сегменты исходных кривых: {before} → {after}; вершин DXF: {response['dxf_geometry']['vertices']}, дуговых участков: {response['dxf_geometry']['arcs']}. Холостой путь внутри слоёв: {route_report.get('travel_before_mm',0):.1f} → {route_report.get('travel_after_mm',0):.1f} мм.\n\n"+
-                (f"Предлагается удалить возвратные петли: {len(loop_applied)}; наибольшая — {response['loop_repair']['max_diameter_mm']:.3f} мм по диагонали. В DXF сохраняются оба внешних участка кривой, её замкнутость и слой. Исходный CDR не меняется.\n\n" if loop_applied else '')+
-                (f"Найдено нулевых сегментов: {zeros['count']}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.\n\n" if zero_preview and zeros['count'] else "")+
-                f"Остальные замечания исходной геометрии и DXF: {notes}.\n\n"+
-                (f'Защита геометрии: отклонено изменений / повторных записей: {len(guard_report)}. Причины: '+ '; '.join(sorted({d['reason'] for d in guard_report}))+'.\n\n' if guard_report else '')+
-                (f"Запись уточнена для {len(fallback_keys)} подконтуров: {'дуги' if retry_arcs else 'отрезки'}, допуск {retry_tolerance:g} мм.\n\n" if fallback_keys else '')+
-                ('Что можно сделать:\n'+'\n'.join(suggestions)+'\n\n' if suggestions else '')+
-                ("Применить перечисленные исправления и сохранить DXF с указанными замечаниями?" if loop_applied else "Исправить нулевые сегменты и сохранить DXF с указанными замечаниями?" if zero_preview and zeros['count'] else "Сохранить DXF с этими замечаниями?")))
+            response.update(needs_confirmation=True,confirmation_stage='review',message=message)
             atomic_json(pending_path,dict(packet_hash=packet_hash,dxf_hash=hashlib.sha256(output.read_bytes()).hexdigest(),response=response))
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message='Требуется одно подтверждение'))
             return response

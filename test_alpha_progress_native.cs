@@ -24,7 +24,13 @@ public class ProgressNativeTest {
             Check(!Done(w,"duplicates")&&Meter(w,"duplicates").Value==0,"Recapture must reset later progress");
             w.Report("Обратная проверка",7,10,"CUT_OUT","dxf");
             Check(Done(w,"route")&&!Done(w,"dxf"),"Phase transition must complete only earlier stages");
-            Task<bool> decision=w.ConfirmAsync("Исходные наложения: 2. Сохранить?");
+            Task<bool> decision=w.ConfirmAsync("Итоговый DXF проверен. Есть замечания.\n\nИсходные наложения: 2. Сохранить?","Промежуточная запись отклонена: новое пересечение / петля.");
+            Check(!((TextBox)Field(w,"details")).Text.Contains("новое пересечение"),"Discarded attempts obscured final result");
+            Check(((Button)Field(w,"more")).Visibility==Visibility.Visible,"Diagnostics are inaccessible");
+            typeof(ExportProgressWindow).GetMethod("ToggleDetails",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(w,null);
+            Check(((TextBox)Field(w,"details")).Text.Contains("новое пересечение"),"Diagnostics did not open");
+            typeof(ExportProgressWindow).GetMethod("ToggleDetails",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(w,null);
+            Check(!((TextBox)Field(w,"details")).Text.Contains("новое пересечение"),"Diagnostics did not collapse");
             Check(!decision.IsCompleted,"Review accepted automatically");
             Check(Done(w,"dxf")&&!Done(w,"save"),"Review must not claim file saved");
             if(args[0]=="success"){
@@ -33,6 +39,7 @@ public class ProgressNativeTest {
                 w.Finish(true,false,"DXF сохранён","Файл: result.dxf","result.dxf",args[1]);
                 Check(Done(w,"save")&&Meter(w,"save").Value==100&&!Meter(w,"save").IsIndeterminate,"Success progress wrong");
                 Check(((Button)Field(w,"folder")).Visibility==Visibility.Visible,"Saved folder missing");
+                Check(((Button)Field(w,"more")).Visibility==Visibility.Collapsed,"Stale diagnostics survived replacement");
             }else if(args[0]=="cancel"){
                 w.RequestCancel();w.RequestCancel();Check(cancels==1&&!decision.Result,"Cancel duplicated or decision lost");
                 w.Finish(false,true,"Экспорт отменён","DXF не изменён",null,args[1]);
