@@ -15,6 +15,106 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace CorelDXFAlpha {
+    // Corel owns the thread's native message loop. Some of its loops consume
+    // registered WPF queue messages without dispatching them: the panel still
+    // receives mouse input, but ContentRendered, timers and async continuations
+    // remain queued forever. Deliver only WPF's queue/timer messages on this
+    // same thread before the host can discard them. No foreign-thread COM,
+    // nested message loop, global hook or synthetic user input is involved.
+    internal sealed class NativeDispatcherBridge {
+        [StructLayout(LayoutKind.Sequential)]struct Message {
+            public IntPtr hwnd;public uint message;public UIntPtr wParam;public IntPtr lParam;
+            public uint time;public int x,y;public uint lPrivate;
+        }
+        delegate IntPtr Hook(int code,IntPtr remove,IntPtr message);
+        [DllImport("user32.dll",SetLastError=true)]static extern IntPtr SetWindowsHookEx(int type,Hook callback,IntPtr module,uint thread);
+        [DllImport("user32.dll")]static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")]static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr remove,IntPtr message);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int length);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr DispatchMessage(ref Message message);
+        [DllImport("user32.dll")]static extern bool PeekMessage(out Message message,IntPtr hwnd,uint min,uint max,uint remove);
+        [DllImport("user32.dll")]static extern UIntPtr SetTimer(IntPtr hwnd,UIntPtr id,uint interval,IntPtr callback);
+        [DllImport("user32.dll")]static extern bool KillTimer(IntPtr hwnd,UIntPtr id);
+        [DllImport("kernel32.dll")]static extern uint GetCurrentThreadId();
+        [ThreadStatic]static NativeDispatcherBridge current;
+        readonly Hook callback;
+        readonly uint queueMessage;
+        readonly HashSet<IntPtr> dispatcherWindows=new HashSet<IntPtr>();
+        readonly Dictionary<IntPtr,UIntPtr> pulses=new Dictionary<IntPtr,UIntPtr>();
+        bool pulsing;
+        IntPtr handle;
+        internal int Delivered {get;private set;}
+        internal static NativeDispatcherBridge Ensure(Dispatcher dispatcher) {
+            dispatcher.VerifyAccess();
+            if(current==null)current=new NativeDispatcherBridge(dispatcher);
+            return current;
+        }
+        NativeDispatcherBridge(Dispatcher dispatcher) {
+            queueMessage=RegisterWindowMessage("DispatcherProcessQueue");
+            if(queueMessage==0)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            callback=Receive;
+            handle=SetWindowsHookEx(3,callback,IntPtr.Zero,GetCurrentThreadId());
+            if(handle==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            dispatcher.ShutdownStarted+=(s,e)=>Stop();
+            AppDomain.CurrentDomain.ProcessExit+=(s,e)=>Stop();
+            AppDomain.CurrentDomain.DomainUnload+=(s,e)=>Stop();
+        }
+        void Stop(){IntPtr previous=Interlocked.Exchange(ref handle,IntPtr.Zero);if(previous!=IntPtr.Zero)UnhookWindowsHookEx(previous);}
+        internal void Watch(Window window) {
+            IntPtr hwnd=new System.Windows.Interop.WindowInteropHelper(window).Handle;
+            UIntPtr id=SetTimer(hwnd,new UIntPtr(0xCD0F),50,IntPtr.Zero);
+            if(id==UIntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            pulses.Add(hwnd,id);
+            window.Closed+=(s,e)=>{KillTimer(hwnd,id);pulses.Remove(hwnd);};
+        }
+        void Pulse() {
+            if(pulsing)return;pulsing=true;
+            try {
+                // A loop filtered to visible windows never retrieves messages
+                // addressed to WPF's message-only window. A native timer on
+                // our visible window gives those exact messages a bounded turn.
+                // Peek only WPF's queue message and its own known timer hwnds;
+                // do not pump arbitrary Corel commands or input.
+                Message message;
+                for(int i=0;i<128&&PeekMessage(out message,IntPtr.Zero,queueMessage,queueMessage,1);i++)
+                    if(message.message!=0){dispatcherWindows.Add(message.hwnd);Delivered++;DispatchMessage(ref message);}
+                foreach(IntPtr hwnd in new List<IntPtr>(dispatcherWindows))
+                    for(int i=0;i<16&&PeekMessage(out message,hwnd,0x113,0x113,1);i++)
+                        if(message.message!=0)DispatchMessage(ref message);
+            }finally{pulsing=false;}
+        }
+        IntPtr Receive(int code,IntPtr remove,IntPtr address) {
+            if(code>=0&&remove==new IntPtr(1)) {
+                try {
+                    var message=(Message)Marshal.PtrToStructure(address,typeof(Message));
+                    // A filtered host can leave WM_PAINT pending until WPF
+                    // renders, preventing a low-priority WM_TIMER from being
+                    // generated. Service the pending WPF queue on any removed
+                    // native message while our progress window is open too.
+                    // The host's original input/paint message stays untouched.
+                    if(!pulsing&&pulses.Count>0&&message.message!=queueMessage)Pulse();
+                    UIntPtr pulseId;
+                    bool pulse=message.message==0x113&&pulses.TryGetValue(message.hwnd,out pulseId)&&pulseId==message.wParam;
+                    bool queue=message.message==queueMessage&&message.hwnd!=IntPtr.Zero;
+                    if(queue)dispatcherWindows.Add(message.hwnd);
+                    bool timer=message.message==0x113&&dispatcherWindows.Contains(message.hwnd);
+                    if(timer){var name=new System.Text.StringBuilder(256);GetClassName(message.hwnd,name,name.Capacity);timer=name.ToString().StartsWith("HwndWrapper[");if(!timer)dispatcherWindows.Remove(message.hwnd);}
+                    if(queue||timer||pulse) {
+                        // Null the removed message before invoking WPF so a
+                        // reentrant host cannot dispatch the same work twice.
+                        var ignored=message;ignored.message=0;ignored.wParam=UIntPtr.Zero;ignored.lParam=IntPtr.Zero;
+                        Marshal.StructureToPtr(ignored,address,false);
+                        if(pulse)Pulse();else{Delivered++;DispatchMessage(ref message);}
+                    }
+                }catch(Exception error) {
+                    // Exceptions must never unwind through the native hook.
+                    try{string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CorelDXFAlpha");Directory.CreateDirectory(folder);File.AppendAllText(Path.Combine(folder,"dispatcher-bridge-error.txt"),DateTime.UtcNow.ToString("o")+" "+error+Environment.NewLine);}catch{}
+                }
+            }
+            return CallNextHookEx(handle,code,remove,address);
+        }
+    }
     // One window owns progress, the optional final decision and the outcome.
     // The host keeps pumping messages; AlphaPanel disables its owner while
     // this window is visible instead of nesting a WPF ShowDialog loop.
@@ -63,7 +163,7 @@ namespace CorelDXFAlpha {
             primary=MakeButton("Сохранить DXF");primary.Visibility=Visibility.Collapsed;primary.Click+=(s,e)=>Decide(true);buttons.Children.Add(primary);
             secondary=MakeButton("Отменить");secondary.Click+=(s,e)=>{if(completed)Close();else RequestCancel();};buttons.Children.Add(secondary);
             Closing+=(s,e)=>{if(!completed){e.Cancel=true;RequestCancel();}};
-            clock=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};clock.Tick+=(s,e)=>timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss")+" · галочка — этап завершён";clock.Start();
+            clock=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromMilliseconds(250)};clock.Tick+=(s,e)=>timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss")+" · галочка — этап завершён";clock.Start();
             Closed+=(s,e)=>clock.Stop();
             ActivateStage("read");
         }
@@ -141,7 +241,8 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.19";
+        const string Version="0.15.20";
+        NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -187,6 +288,7 @@ namespace CorelDXFAlpha {
         string Worker {get{return Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location),"worker","CorelDXFAlpha.Worker.exe");}}
         public AlphaPanel():this(null){}
         public AlphaPanel(object application) {
+            nativeDispatcher=NativeDispatcherBridge.Ensure(Dispatcher);
             app=application;
             Background=new SolidColorBrush(Color.FromRgb(35,43,50));Foreground=Brushes.White;MinWidth=280;
             var root=new Grid {Margin=new Thickness(14)};
@@ -274,7 +376,7 @@ namespace CorelDXFAlpha {
             Content=root;
             Directory.CreateDirectory(Home);
             File.AppendAllText(Path.Combine(Home,"panel.log"),DateTime.UtcNow.ToString("o")+" PID="+Process.GetCurrentProcess().Id+" direct_host="+(application!=null)+Environment.NewLine);
-            updateTimer=new DispatcherTimer {Interval=TimeSpan.FromHours(6)};updateTimer.Tick+=(s,e)=>CheckUpdates(false);
+            updateTimer=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromHours(6)};updateTimer.Tick+=(s,e)=>CheckUpdates(false);
             Loaded+=async(s,e)=>{updateTimer.Start();if(startedUpdateCheck)return;startedUpdateCheck=true;await Task.Delay(2500);if(IsLoaded)CheckUpdates(false);};
             Unloaded+=(s,e)=>updateTimer.Stop();
         }
@@ -559,7 +661,7 @@ namespace CorelDXFAlpha {
                 contours.Add(new Dictionary<string,object>{{"id",id},{"layer",layer},{"rgb",stroke},{"layer_rgb",rgb},{"layer_override_color",overrideColor},{"closed",closed},{"join_style",stroke[0]+","+stroke[1]+","+stroke[2]+"/"+Convert.ToString(shape.Outline.Width,CultureInfo.InvariantCulture)},{"repairable",type==3&&!(bool)shape.Locked&&(bool)shape.Layer.Editable},{"segments",segments}});
             }
             readShapes++;
-            if(!captureFromDisk&&readShapes%30==0){status.Text="Чтение объектов: "+readShapes;await Dispatcher.Yield(DispatcherPriority.Background);if(cancelled)throw new OperationCanceledException("Чтение отменено.");}
+            if(!captureFromDisk&&readShapes%30==0){status.Text="Чтение объектов: "+readShapes;await Dispatcher.Yield(DispatcherPriority.Normal);if(cancelled)throw new OperationCanceledException("Чтение отменено.");}
         }
         void SelectedShapes(dynamic shape,HashSet<int> ids,List<object> output) {
             if(ids.Contains((int)shape.StaticID)){output.Add(shape);return;}
@@ -825,7 +927,7 @@ namespace CorelDXFAlpha {
                 doc.Activate();doc.Pages[page].Activate();
                 // Corel completes native window activation after the COM call.
                 // Yield before validating; never substitute another document.
-                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                await Dispatcher.Yield(DispatcherPriority.Normal);
                 if(SameDocument((object)app.ActiveDocument,(object)doc)&&(int)doc.ActivePage.Index==page) {
                     TraceCaptureState(doc,page,"restored");return;
                 }
@@ -1256,7 +1358,7 @@ namespace CorelDXFAlpha {
             VerifyCorelThread("worker.begin");
             File.WriteAllText(Path.Combine(job,"geometry.json"),json.Serialize(packet));
             string result=Path.Combine(job,"result.json");if(File.Exists(result))File.Delete(result);
-            var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
+            var timer=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromMilliseconds(250)};
             timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null,d!=null&&d.ContainsKey("phase")?Convert.ToString(d["phase"]):null);}}catch{}};
             timer.Start();
             try {
@@ -1286,7 +1388,7 @@ namespace CorelDXFAlpha {
             bool restoreOwner=owner!=IntPtr.Zero&&IsWindowEnabled(owner);
             var window=exportWindow;
             exportWindow.CancelRequested+=()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"cancel");};
-            exportProgressTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
+            exportProgressTimer=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromMilliseconds(250)};
             string last=null;exportProgressTimer.Tick+=(s,e)=>{if(status.Text!=last){last=status.Text;exportWindow.Report(last,-1,0,null);}};exportProgressTimer.Start();
             Action cleanup=()=>{
                 if(exportProgressTimer!=null){exportProgressTimer.Stop();exportProgressTimer=null;}
@@ -1294,12 +1396,17 @@ namespace CorelDXFAlpha {
                 if(restoreOwner)EnableWindow(owner,true);
             };
             window.Closed+=(s,e)=>cleanup();
-            window.ContentRendered+=(s,e)=>Dispatcher.BeginInvoke(new Action(()=>{if(cancelled)window.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
             // Return from Corel's native input callback before the operation
             // starts. ShowDialog can starve WPF's queue on a cold host, leaving
             // ContentRendered, timers and even Cancel unprocessed forever.
-            try{window.Show();if(restoreOwner)EnableWindow(owner,false);}
-            catch{cleanup();throw;}
+            try{
+                window.Show();nativeDispatcher.Watch(window);if(restoreOwner)EnableWindow(owner,false);
+                // ContentRendered and idle/background work can be starved by
+                // pending native messages outside Corel's active window. Queue
+                // the start at Normal after Show returns, not via that event.
+                Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(()=>{if(cancelled)window.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
+            }
+            catch{cleanup();window.Finish(false,false,"Не удалось запустить окно экспорта.","DXF не изменён.",null,null);window.Close();throw;}
         });}
         async void RunOnUi(string mode) {
             if(busy)return;
@@ -1309,7 +1416,7 @@ namespace CorelDXFAlpha {
                 // Old selection events and COM references to generated circles
                 // must not outlive another document duplication/close cycle.
                 issueList.Items.Clear();issueMarkers.Clear();shownIssues.Clear();SetIssueVisibility(false);
-                status.Text="Чтение геометрии из CorelDRAW…";await Dispatcher.Yield(DispatcherPriority.Background);
+                status.Text="Чтение геометрии из CorelDRAW…";await Dispatcher.Yield(DispatcherPriority.Normal);
                 var packet=await Capture(mode);AddLog("Контуров: "+contours.Count+". Текстовых объектов прочитано: "+textCount+".");
                 int moved=0,nearMoved=0,trash=0,zeroMoved=0;bool zeroDeclined=false,previewZeros=false;
                 Dictionary<string,object> result;
