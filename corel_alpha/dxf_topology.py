@@ -7,6 +7,71 @@ import math
 from corel_alpha.cutting import excluded_from_check
 
 
+def mixed_source_crossings(contour):
+    """Analytic cubic/line self contacts, including loops below flattening error."""
+    import numpy as np
+    segments=contour['segments'];lines=[(i,p) for i,(k,p) in enumerate(segments) if k=='L']
+    curves=[(i,p) for i,(k,p) in enumerate(segments) if k=='B'];result=[]
+    if not lines or not curves:return result
+    cyclic=contour['closed'] or math.dist(segments[0][1][0],segments[-1][1][-1])<1e-7
+    for si,pa in curves:
+        lo=[min(p[k] for p in pa) for k in (0,1)];hi=[max(p[k] for p in pa) for k in (0,1)]
+        for sj,pb in lines:
+            a,b=pb[0],pb[-1];v=np.asarray(b)-a;vv=float(np.dot(v,v))
+            if vv<1e-18 or any(max(a[k],b[k])<lo[k]-1e-8 or min(a[k],b[k])>hi[k]+1e-8 for k in (0,1)):continue
+            z=np.asarray(pa,dtype=float)-a
+            c=np.array([z[0],3*(z[1]-z[0]),3*(z[2]-2*z[1]+z[0]),z[3]-3*z[2]+3*z[1]-z[0]])
+            polynomial=[q[0]*v[1]-q[1]*v[0] for q in c]
+            if max(map(abs,polynomial))<1e-14:continue # coincident intervals use the overlap checker
+            for root in np.polynomial.polynomial.polyroots(polynomial):
+                if abs(root.imag)>1e-9 or not -1e-10<=root.real<=1+1e-10:continue
+                t=min(1.,max(0.,float(root.real)));q=sum(c[i]*t**i for i in range(4));u=float(np.dot(q,v)/vv)
+                if not -1e-10<=u<=1+1e-10:continue
+                p=(np.asarray(a)+q).tolist()
+                neighbors=abs(si-sj)==1 or (cyclic and {si,sj}=={0,len(segments)-1})
+                shared=any(math.dist(p,x)<1e-7 and math.dist(p,y)<1e-7 for x in (pa[0],pa[-1]) for y in (a,b))
+                if neighbors and shared:continue
+                if any(math.dist(p,i['point'])<1e-7 for i in result):continue
+                issue=dict(kind='intersection',layer=contour['layer'],ids=[contour['id']],point=p,approx=False,
+                           diagnostic='analytic_cubic_line_self_crossing',source_segments=[si,sj])
+                if '_guard_keys' in contour:issue['owners']=[contour['_guard_keys'],contour['_guard_keys']]
+                result.append(issue)
+    return result
+
+
+def written_self_crossings(path,contours,source_reference=None,exact_issues=None,entities=None):
+    """Check every actual line/circle span pair, not only adjacent arc pairs."""
+    from corel_alpha.native_acceptance import check
+    import ezdxf
+    result=[];entities=list(ezdxf.readfile(path).modelspace()) if entities is None else list(entities);junctions=set()
+    originals={tuple(c['_guard_keys']):c for c in (source_reference or []) if '_guard_keys' in c}
+    for issue in check(path)['issues'] if exact_issues is None else exact_issues:
+        if not issue['same_contour']:continue
+        c=contours[issue['entities'][0]]
+        if excluded_from_check(c):continue
+        # A single-line engraving glyph can revisit an original junction
+        # (e.g. the stem and ring of "6"). Several span pairs describe that
+        # one existing vertex; do not turn subdivision into extra defects.
+        # The exact source node and its incidence must both be retained.
+        if issue['kind']=='intersection' and c['layer'].upper().removeprefix('BACK_').startswith('V'):
+            original=originals.get(tuple(c.get('_guard_keys',[])))
+            if original:
+                e=entities[issue['entities'][0]];ps=list(e.get_points('xyb'));pairs=list(zip(ps,ps[1:]+([ps[0]] if e.closed else [])))
+                p=issue['point'];selected=[pairs[n] for n in issue['spans']]
+                shared=all(any(math.dist(p,q[:2])<1e-7 for q in span) for span in selected)
+                old_degree=sum(math.dist(p,q)<1e-7 for _,v in original['segments'] for q in (v[0],v[-1]))
+                degree=sum(math.dist(p,q[:2])<1e-7 for span in pairs for q in span)
+                if shared and old_degree>=3 and degree<=old_degree:
+                    key=(tuple(c['_guard_keys']),tuple(round(x,7) for x in p))
+                    if key in junctions:continue
+                    junctions.add(key)
+        item=dict(kind=issue['kind'],layer=c['layer'],ids=[c['id']],point=list(issue['point']),approx=False,
+                  diagnostic='analytic_written_self_crossing',span_indices=issue['spans'])
+        if '_guard_keys' in c:item['owners']=[c['_guard_keys'],c['_guard_keys']]
+        result.append(item)
+    return result
+
+
 def arc(a,b,bulge):
     if abs(bulge)<1e-14:return None
     x,y=b[0]-a[0],b[1]-a[1];f=(1-bulge*bulge)/(4*bulge)

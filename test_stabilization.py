@@ -55,12 +55,37 @@ class StabilizationTests(unittest.TestCase):
             with self.assertRaises(ValueError):compare_roundtrip(source,back)
             e.set_points([(0,0,.2),(1,1,0)],format='xyb');d.modelspace().add_lwpolyline([(0,0,.2),(1,1,0)],format='xyb');d.saveas(back)
             with self.assertRaises(ValueError):compare_roundtrip(source,back)
+
+    def test_native_closed_flag_requires_exact_seam_and_unchanged_spans(self):
+        import ezdxf
+        from corel_alpha.aspire_check import compare_roundtrip
+        with tempfile.TemporaryDirectory() as tmp:
+            a,b=Path(tmp)/'a.dxf',Path(tmp)/'b.dxf'
+            d=ezdxf.new();m=d.modelspace();e=m.add_lwpolyline([(0,0),(1,0),(1,1),(0,0)],dxfattribs={'layer':'V90_0.1mm'});d.saveas(a)
+            back=ezdxf.new();n=back.modelspace().add_lwpolyline([(0,0),(1,0),(1,1)],close=True,dxfattribs={'layer':'V90_0_1MM'});back.saveas(b)
+            r=compare_roundtrip(a,b)
+            self.assertEqual((r['original_closed'],r['imported_closed'],r['matched_spans']),(0,1,3))
+            self.assertEqual(r['coincident_seam_flag_changes'],{'V90_0_1MM':1})
+            e.set_points([(0,0),(1,0),(1,1),(0,.00001)]);d.saveas(a)
+            with self.assertRaisesRegex(ValueError,'closed-contour'):compare_roundtrip(a,b)
+            e.set_points([(0,0),(1,0),(1,1),(0,0)]);d.saveas(a)
+            n.set_points([(0,0),(1,0),(2,1)]);back.saveas(b)
+            with self.assertRaisesRegex(ValueError,'span changed'):compare_roundtrip(a,b)
+
+    def test_native_layer_normalization_cannot_merge_distinct_layers(self):
+        import ezdxf
+        from corel_alpha.aspire_check import compare_roundtrip
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'a.dxf';d=ezdxf.new();m=d.modelspace()
+            for layer in ('P_2.5mm','P_2_5mm'):m.add_lwpolyline([(0,0),(1,0)],dxfattribs={'layer':layer})
+            d.saveas(p)
+            with self.assertRaisesRegex(ValueError,'normalization collision'):compare_roundtrip(p,p)
     def test_release_gate_rejects_stale_incomplete_and_changed_dxf(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);out=root/'build/stabilization';out.mkdir(parents=True)
             fixtures=root/'local_regression';fixtures.mkdir();(fixtures/'manifest.json').write_text('{}')
             cases=[];seen=[]
-            for name in ['ark','aluminum','snowman','curl','ark_layout']:
+            for name in ['ark','aluminum','snowman','curl','ark_layout','transparent']:
                 import ezdxf
                 d=out/(name+'.dxf');doc=ezdxf.new();m=doc.modelspace()
                 for x in (0,10):m.add_lwpolyline([(x,0),(x+1,0),(x+1,1)],close=True,dxfattribs={'layer':'CUT_OUT'})
@@ -128,5 +153,24 @@ class StabilizationTests(unittest.TestCase):
             d.saveas(a)
             self.assertEqual(layer_inventory(a),{'CUT_OUT':dict(closed=0,open=1)})
             self.assertTrue(compare_roundtrip(a,b)['passed'])
+
+    def test_native_endpoint_contact_checks_actual_circle_and_line_spans(self):
+        import ezdxf
+        from corel_alpha.native_acceptance import check,reviewed_overlaps
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'tip.dxf';d=ezdxf.new();m=d.modelspace()
+            # A circular tip followed by an almost tangent return line; the
+            # second circle/line root lies outside the finite written spans.
+            m.add_lwpolyline([(-1,1,.41421356237309503),(0,0,0),(-1,-.0005,0)],format='xyb',dxfattribs={'layer':'P'})
+            d.saveas(p);written=list(m);actual=check(p)
+            proof=dict(entities=[0,0],spans=[0,1],point=[0,0])
+            self.assertEqual(reviewed_overlaps('P',dict(overlap_endpoint_contacts=[proof]),written,actual,[]),1)
+            with self.assertRaisesRegex(ValueError,'shared endpoint'):
+                reviewed_overlaps('P',dict(overlap_endpoint_contacts=[dict(proof,point=[1,1])]),written,actual,[])
+            # An actual second root on both finite spans is a loop, even if
+            # the tangent angle at the common endpoint is tiny.
+            written[0].set_points([(-1,1,.41421356237309503),(0,0,0),(-1,.0005,0)],format='xyb')
+            with self.assertRaisesRegex(ValueError,'second intersection'):
+                reviewed_overlaps('P',dict(overlap_endpoint_contacts=[proof]),written,actual,[])
 
 if __name__=='__main__':unittest.main()

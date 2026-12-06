@@ -159,12 +159,12 @@ def sync_local_channel(info):
 def verify_stabilization(info,folder=None):
     from corel_alpha.stabilize import runtime_digest,digest
     from corel_alpha.aspire_check import model_digest,compare_roundtrip,layer_inventory
-    from corel_alpha.aspire_check import entities
+    from corel_alpha.aspire_check import entities,native_layer_name
     from corel_alpha.dxf_topology import adjacent_arc_crossings,tangent_return_contacts
     from corel_alpha.native_acceptance import check as exact_native_check,reviewed_overlaps
     folder=Path(folder) if folder is not None else ROOT/'build/stabilization'
     report=json.loads((folder/'report.json').read_text(encoding='utf-8'))
-    required={'ark','aluminum','snowman','curl','ark_layout'}
+    required={'ark','aluminum','snowman','curl','ark_layout','transparent'}
     if report.get('status')!='passed' or report.get('version')!=info['version']:
         raise ValueError('Stabilization suite is missing, failed, or for another version')
     if report.get('runtime_sha256')!=runtime_digest() or report.get('installer_sha256')!=info['sha256']:
@@ -175,7 +175,7 @@ def verify_stabilization(info,folder=None):
         raise ValueError('Automatic tests were not verified')
     cases={c['name']:c for c in report['cases']}
     if set(cases)!=required or any(c['status']!='passed' or not c.get('route_geometry_identical') or not c.get('postcheck_complete') or not c.get('route_check',{}).get('stable_baseline_verified') for c in cases.values()):
-        raise ValueError('Complete geometry and route verification is required for all five drawings')
+        raise ValueError('Complete geometry and route verification is required for all six drawings')
     aspire=json.loads((folder/'aspire-verification.json').read_text(encoding='utf-8'))
     observed={c['name']:c for c in aspire['cases']}
     if aspire.get('status')!='passed' or aspire.get('version')!=info['version'] or set(observed)!=required:
@@ -199,7 +199,7 @@ def verify_stabilization(info,folder=None):
             raise ValueError('Analytic DXF check found a return loop: '+name)
         contacts={(v['layer'],v['entity'],tuple(v['span_indices'])) for v in tangent_return_contacts(written)}
         if set(checks)!=set(expected):raise ValueError('Aspire requires an isolated check of every working layer: '+name)
-        normalize=lambda s:s.upper().replace(',','_')
+        normalize=native_layer_name
         actual={normalize(k):v for k,v in layer_inventory(a['roundtrip_dxf'] if a.get('roundtrip_dxf') else c['dxf']).items()}
         for layer,v in checks.items():
             if v.get('active_layer')!=layer or not v.get('only_layer_selected') or not v.get('focused') or any(v.get(k)!=actual[normalize(layer)][k] for k in ('closed','open')):

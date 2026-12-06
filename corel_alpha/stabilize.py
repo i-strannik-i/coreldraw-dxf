@@ -110,18 +110,33 @@ def run_case(case,fixtures,out):
     result=dict(name=name,label=case['label'],status='passed',seconds=round(time.monotonic()-start,2),source_contours=source_count,prepared_contours=len(cs),cleanup=cleanup,output_contours=r['contours'],closed=sum(e.closed for e in docs[True]),open=sum(not e.closed for e in docs[True]),vertices=r['dxf_geometry']['vertices'],arcs=r['dxf_geometry']['arcs'],previous_vertices=old_vertices,joined=r['join_report']['joined'],closures=r['join_report']['closed'],travel_before_mm=r['route_report']['travel_before_mm'],travel_after_mm=r['route_report']['travel_after_mm'],route_geometry_identical=True,source_unchanged=True,postcheck_complete=True,guard_events=len(r['geometry_guard']),dxf=str(folder/'route-on/verified_alpha.dxf'),route_check=route_check)
     write(folder/'verification.json',result);return result
 
+def checked_case(case,fixtures,out):
+    try:return run_case(case,fixtures,out)
+    except Exception as e:
+        import traceback
+        return dict(name=case['name'],label=case['label'],status='failed',error=str(e),traceback=traceback.format_exc())
+
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--fixtures',type=Path,default=ROOT/'corel_alpha/local_regression');ap.add_argument('--output',type=Path,default=ROOT/'corel_alpha/build/stabilization');ap.add_argument('--case');args=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--fixtures',type=Path,default=ROOT/'corel_alpha/local_regression');ap.add_argument('--output',type=Path,default=ROOT/'corel_alpha/build/stabilization');ap.add_argument('--case');ap.add_argument('--jobs',type=int,default=3);args=ap.parse_args()
+    if not 1<=args.jobs<=8:ap.error('--jobs must be between 1 and 8')
     fixtures=args.fixtures.resolve();out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
     manifest=json.loads((fixtures/'manifest.json').read_text(encoding='utf-8'));cases=[c for c in manifest['cases'] if not args.case or c['name']==args.case]
     report=dict(version=VERSION,status='running',installer_sha256=digest(ROOT/'corel_alpha/dist'/json.loads((ROOT/'corel_alpha/dist/CorelDXF-latest.json').read_text())['file']),runtime_sha256=runtime_digest(),fixture_manifest_sha256=digest(fixtures/'manifest.json'),cases=[])
-    for c in cases:
-        print('Checking '+c['name'],flush=True)
-        try:r=run_case(c,fixtures,out)
-        except Exception as e:
-            import traceback
-            r=dict(name=c['name'],label=c['label'],status='failed',error=str(e),traceback=traceback.format_exc())
-        report['cases'].append(r);write(out/'report.json',report);print(json.dumps({k:r.get(k) for k in ['name','status','seconds','vertices','joined','travel_before_mm','travel_after_mm','error']},ensure_ascii=False),flush=True)
+    def completed(r):
+        report['cases'].append(r);order={c['name']:i for i,c in enumerate(cases)};report['cases'].sort(key=lambda c:order[c['name']])
+        write(out/'report.json',report);print(json.dumps({k:r.get(k) for k in ['name','status','seconds','vertices','joined','travel_before_mm','travel_after_mm','error']},ensure_ascii=False),flush=True)
+    if args.jobs==1 or len(cases)<2:
+        for c in cases:
+            print('Checking '+c['name'],flush=True);completed(checked_case(c,fixtures,out))
+    else:
+        # Cases have separate packets, drawings and logs. Processes isolate
+        # geometry/module state; the GUI test suite starts only after all exit.
+        from concurrent.futures import ProcessPoolExecutor,as_completed
+        with ProcessPoolExecutor(max_workers=min(args.jobs,len(cases))) as pool:
+            pending=[]
+            for c in cases:
+                print('Checking '+c['name'],flush=True);pending.append(pool.submit(checked_case,c,fixtures,out))
+            for future in as_completed(pending):completed(future.result())
     if not args.case:
         import unittest
         names=['test_dxf_topology','test_loop_repair','test_contained_duplicates','test_geometry_guard','test_alpha_progress_native','test_alpha_zero_separation','test_alpha_capture_native','test_alpha_quarantine_native','test_alpha_short_repair','test_alpha_path_prepare','test_alpha_worker','test_alpha_export_review','test_cutting_profiles','test_alpha_diagnostics','test_alpha_installer','test_alpha_workspace','test_native_updates','test_release_publication','test_corel_contours','test_corel_route','test_corel_closed_route','test_corel_continuous','test_corel_network_route','test_stabilization']

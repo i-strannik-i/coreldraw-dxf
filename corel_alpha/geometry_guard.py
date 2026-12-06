@@ -143,9 +143,135 @@ def rounded_overlap_continuations(a,b,anchors):
     return result
 
 
-def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=False,cancelled=None):
+def source_branch_contact(a,b,point,after_a,after_b,radius=.01):
+    """Certify a missed *source* engraving contact on the actual line/cubics.
+
+    Coarse flattening can miss a transverse crossing just before an open tip.
+    This is not permission for new intersections: both source parameters must
+    lie inside their original spans, ownership/layer must match, and the same
+    contact must stay within 0.01 mm of a retained open tip. A singular tangent,
+    positive-length overlap or a self crossing does not qualify.
+    """
+    if keys(a)==keys(b) or a['layer']!=b['layer']:return None
+    if not a['layer'].upper().removeprefix('BACK_').startswith('V'):return None
+    import numpy as np
+    p=np.asarray(point,dtype=float)
+    def coefficients(kind,ps):
+        z=np.asarray(ps,dtype=float)-p
+        if kind=='L':return np.array([z[0],z[-1]-z[0],[0.,0.],[0.,0.]])
+        return np.array([z[0],3*(z[1]-z[0]),3*(z[2]-2*z[1]+z[0]),z[3]-3*z[2]+3*z[1]-z[0]])
+    def value(c,t):return sum(c[i]*t**i for i in range(4))
+    def tangent(c,t):return c[1]+2*c[2]*t+3*c[3]*t*t
+    def nearest(c):
+        terms=[np.polynomial.polynomial.polymul(c[:,k],[c[1,k],2*c[2,k],3*c[3,k]]) for k in (0,1)]
+        roots=np.polynomial.polynomial.polyroots(np.polynomial.polynomial.polyadd(*terms))
+        ts=[0.,1.]+[float(v.real) for v in roots if abs(v.imag)<1e-8 and 0<v.real<1]
+        return min(ts,key=lambda t:np.linalg.norm(value(c,t)))
+    for branch,target,new_branch in ((a,b,after_a),(b,a,after_b)):
+        if branch['closed'] or new_branch['closed']:continue
+        for si,tip,new_tip in ((0,branch['segments'][0][1][0],new_branch['segments'][0][1][0]),
+                              (len(branch['segments'])-1,branch['segments'][-1][1][-1],new_branch['segments'][-1][1][-1])):
+            if max(math.dist(point,tip),math.dist(point,new_tip))>radius:continue
+            bc=coefficients(*branch['segments'][si])
+            for sj,segment in enumerate(target['segments']):
+                box=curve_bounds([segment])
+                if not(box[0]-radius<=p[0]<=box[2]+radius and box[1]-radius<=p[1]<=box[3]+radius):continue
+                tc=coefficients(*segment);t,u=nearest(bc),nearest(tc)
+                valid=True
+                for _ in range(20):
+                    x,y=tangent(bc,t),tangent(tc,u);scale=np.linalg.norm(x)*np.linalg.norm(y)
+                    matrix=np.column_stack((x,-y))
+                    if scale<1e-15 or abs(np.linalg.det(matrix))<=scale*1e-8:valid=False;break
+                    delta=np.linalg.solve(matrix,value(bc,t)-value(tc,u));t-=delta[0];u-=delta[1]
+                    if not(-.01<=t<=1.01 and -.01<=u<=1.01):valid=False;break
+                    if np.linalg.norm(delta)<1e-12:break
+                if not valid or not(0<=t<=1 and 0<=u<=1):continue
+                error=float(np.linalg.norm(value(bc,t)-value(tc,u)))
+                contact=(value(bc,t)+p).tolist()
+                if error>1e-7 or max(math.dist(contact,tip),math.dist(contact,point))>radius:continue
+                return dict(kind='intersection',layer=a['layer'],ids=sorted(set([a['id'],b['id']])),
+                            owners=[list(keys(a)),list(keys(b))],point=contact,
+                            diagnostic='verified_source_open_tip_contact',branch_keys=list(keys(branch)),
+                            source_segments=[si,sj],parameters=[float(t),float(u)],residual_mm=error,
+                            source_tip_distance_mm=math.dist(contact,tip),written_tip_distance_mm=math.dist(point,new_tip))
+    return None
+
+
+def written_tip_regressions(entities,contours,source_reference,exact_issues,cancelled=None):
+    """Preserve actual source gaps near retained engraving tips.
+
+    A coarse source audit can itself report a contact across a microscopic
+    gap. Such an approximate mark must not excuse a newly intersecting arc.
+    Exact roots / exact tip contacts are retained; a measured positive source
+    gap at an unchanged tip requires tighter DXF approximation.
+    """
+    import numpy as np
+    original={i:c for c in source_reference for i in keys(c)};result=[];seen=set()
+    def endpoints(c,e,p):
+        pts=list(e.get_points('xy'));a,b=pts[0],pts[-1]
+        first,last=c['segments'][0][1][0],c['segments'][-1][1][-1]
+        if (math.dist(first,p)<math.dist(last,p))!=(math.dist(a,p)<math.dist(b,p)):a,b=b,a
+        return dict(c,closed=bool(e.closed),segments=[['L',[a,a,b,b]]])
+    def distance(kind,ps,p):
+        z=np.asarray(ps,dtype=float)-p
+        c=np.array([z[0],z[-1]-z[0],[0.,0.],[0.,0.]]) if kind=='L' else np.array([z[0],3*(z[1]-z[0]),3*(z[2]-2*z[1]+z[0]),z[3]-3*z[2]+3*z[1]-z[0]])
+        terms=[np.polynomial.polynomial.polymul(c[:,k],[c[1,k],2*c[2,k],3*c[3,k]]) for k in (0,1)]
+        roots=np.polynomial.polynomial.polyroots(np.polynomial.polynomial.polyadd(*terms));ts=[0.,1.]+[float(v.real) for v in roots if abs(v.imag)<1e-8 and 0<v.real<1]
+        return min(float(np.linalg.norm(sum(c[i]*t**i for i in range(4)))) for t in ts)
+    entities=list(entities)
+    for mark in exact_issues:
+        if cancelled and cancelled():raise InterruptedError('Проверка точных контактов отменена')
+        if mark['same_contour'] or mark['kind']!='intersection':continue
+        ia,ib=mark['entities'];ca,cb=contours[ia],contours[ib];p=mark['point']
+        if ca['layer']!=cb['layer'] or not ca['layer'].upper().removeprefix('BACK_').startswith('V'):continue
+        tips=[v for n in (ia,ib) if not entities[n].closed for v in (list(entities[n].get_points('xy'))[0],list(entities[n].get_points('xy'))[-1])]
+        if not tips or min(math.dist(p,t) for t in tips)>.01:continue
+        inherited=False;gaps=[]
+        for ka in keys(ca):
+            for kb in keys(cb):
+                if ka not in original or kb not in original:continue
+                a,b=original[ka],original[kb]
+                if source_branch_contact(a,b,p,endpoints(a,entities[ia],p),endpoints(b,entities[ib],p)):
+                    inherited=True;break
+                for branch,target,entity in ((a,b,entities[ia]),(b,a,entities[ib])):
+                    if branch['closed'] or entity.closed:continue
+                    written=list(entity.get_points('xy'));actual_tips=(written[0],written[-1])
+                    for tip in (branch['segments'][0][1][0],branch['segments'][-1][1][-1]):
+                        if math.dist(p,tip)>.01 or min(math.dist(tip,t) for t in actual_tips)>1e-7:continue
+                        gap=min(distance(kind,ps,tip) for kind,ps in target['segments'])
+                        # The existing capture policy permits 0.0001 mm
+                        # control-coordinate rounding at an original node.
+                        # Both the source gap and the written contact must
+                        # stay inside that bound at the unchanged open tip;
+                        # larger positive gaps still force refinement.
+                        if gap<=1e-7 or (gap<=.0001 and math.dist(p,tip)<=.0001):inherited=True;break
+                        gaps.append((gap,tip))
+                    if inherited:break
+                if inherited:break
+            if inherited:break
+        if inherited or not gaps:continue
+        owner=tuple(sorted((keys(ca),keys(cb))))
+        if owner in seen:continue
+        seen.add(owner);gap,tip=min(gaps)
+        result.append(dict(kind='intersection',reason='новое примыкание в микрозазоре исходника',keys=[list(k) for k in owner],
+                           ids=sorted(set([ca['id'],cb['id']])),layer=ca['layer'],point=list(p),
+                           diagnostic='written_tip_closed_source_gap',source_tip=list(tip),source_gap_mm=gap))
+    return result
+
+
+def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=False,cancelled=None,source_contacts=None,source_reference=None):
     old={keys(c):c for c in before if not excluded_from_check(c)}
     new={keys(c):c for c in after if not excluded_from_check(c)}
+    reference=old if source_reference is None else {keys(c):c for c in source_reference if not excluded_from_check(c)}
+    def parts(key):
+        if key in reference:return [reference[key]]
+        values=[c for k,c in reference.items() if set(k)<=set(key)]
+        return values if {i for c in values for i in keys(c)}==set(key) else []
+    def tip_view(source,current,point):
+        a,b=current['segments'][0][1][0],current['segments'][-1][1][-1]
+        first,last=source['segments'][0][1][0],source['segments'][-1][1][-1]
+        if (math.dist(first,point)<math.dist(last,point))!=(math.dist(a,point)<math.dist(b,point)):a,b=b,a
+        return dict(current,segments=[['L',[a,a,b,b]]])
     findings=[]
     def add(kind,ks,point=None):
         cs=[old.get(k,new.get(k)) for k in ks]
@@ -160,7 +286,7 @@ def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=
         if c['closed']!=d['closed'] and (c['closed'] or not allow_closing):add('closed',[k])
         if c['closed'] and abs(area(c))>1e-12 and (not d['segments'] or abs(area(d))<=1e-12):add('collapsed',[k])
     # Compare one-to-one, with ownership: an old defect nearby cannot mask two new ones.
-    previous=defaultdict(list);overlaps=defaultdict(list);continuations={}
+    previous=defaultdict(list);overlaps=defaultdict(list);continuations={};certified=defaultdict(list)
     def owner(i):return (i['layer'],tuple(sorted(i['ids'])),tuple(sorted(map(tuple,i.get('owners',[])))))
     def point_key(i):return (i['kind'],i['layer'],() if i.get('owners') or (allow_closing and i['kind']=='open') else tuple(sorted(i['ids'])))
     def same_sources(a,b):
@@ -188,6 +314,25 @@ def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=
         bucket=previous[point_key(i)];n=min((j for j in range(len(bucket)) if same_sources(bucket[j],i)),key=lambda j:math.dist(bucket[j]['point'],i['point']),default=None)
         interval_checked=i['kind']=='overlap' and i.get('overlap_span') and overlaps[owner(i)]
         if not interval_checked and n is not None and math.dist(bucket[n]['point'],i['point'])<=allowance:bucket.pop(n);continue
+        if i['kind']=='intersection':
+            pair=tuple(sorted(map(tuple,i.get('owners',[]))))
+            if len(pair)==2 and pair[0]!=pair[1] and all(k in old and k in new for k in pair):
+                contact=None
+                for a in parts(pair[0]):
+                    for b in parts(pair[1]):
+                        contact=source_branch_contact(a,b,i['point'],tip_view(a,new[pair[0]],i['point']),tip_view(b,new[pair[1]],i['point']))
+                        if contact:break
+                    if contact:break
+                if contact:
+                    contact['source_owners']=contact['owners'];contact['owners']=[list(k) for k in pair]
+                    # Preserve one-to-one multiplicity. A source contact that
+                    # was already present in the coarse audit (or certified
+                    # for an earlier output mark) cannot excuse another mark.
+                    known=[j['point'] for j in old_issues if j['kind']=='intersection' and same_sources(j,i)]+certified[pair]
+                    if not any(math.dist(q,contact['point'])<.01 for q in known):
+                        certified[pair].append(contact['point'])
+                        if source_contacts is not None:source_contacts.append(contact)
+                        continue
         ownership={tuple(k) for k in i.get('owners',[])}
         affected=[k for k,c in new.items() if c['layer']==i['layer'] and (k in ownership if ownership else (set(c.get('source_ids',[c['id']]))&set(i['ids'])))]
         if affected:add(i['kind'],affected,i['point'])
@@ -198,7 +343,7 @@ def regressions(before,after,old_issues,new_issues,allowance=1e-5,allow_closing=
         if a in common and b in common:add('nesting',[a,b])
     return findings
 
-def guarded(before,candidate,stage,tolerance=.005,allowance=1e-5,allow_closing=False,cancelled=None,baseline_issues=None):
+def guarded(before,candidate,stage,tolerance=.005,allowance=1e-5,allow_closing=False,cancelled=None,baseline_issues=None,source_reference=None):
     if before==candidate:return candidate,[]
     current=deepcopy(candidate);reports=[]
     def audit(cs):
@@ -208,7 +353,7 @@ def guarded(before,candidate,stage,tolerance=.005,allowance=1e-5,allow_closing=F
     baseline=audit(before) if baseline_issues is None else baseline_issues
     original={i:c for c in before for i in keys(c)}
     for attempt in range(len(before)+1):
-        defects=regressions(before,current,baseline,audit(current),allowance,allow_closing,cancelled)
+        defects=regressions(before,current,baseline,audit(current),allowance,allow_closing,cancelled,source_reference=source_reference)
         if not defects:return current,reports
         affected={i for d in defects for k in d['keys'] for i in k}
         changed={i for c in current for i in keys(c) if c!=original.get(i)}

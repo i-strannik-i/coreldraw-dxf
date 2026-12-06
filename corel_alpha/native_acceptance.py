@@ -80,7 +80,7 @@ def check(path):
                 for angle in (0,math.pi/2,math.pi,3*math.pi/2):
                     p=(aa[0][0]+aa[1]*math.cos(angle),aa[0][1]+aa[1]*math.sin(angle))
                     if on_arc(p,aa):xs.append(p[0]);ys.append(p[1])
-            spans.append(dict(a=a[:2],b=b[:2],arc=aa,entity=ei,si=si,n=len(pairs),closed=bool(e.closed),layer=e.dxf.layer,bbox=(min(xs)-EPS,min(ys)-EPS,max(xs)+EPS,max(ys)+EPS)))
+            spans.append(dict(a=a[:2],b=b[:2],arc=aa,entity=ei,si=si,n=len(pairs),closed=bool(e.closed) or math.dist(ps[0][:2],ps[-1][:2])<EPS,layer=e.dxf.layer,bbox=(min(xs)-EPS,min(ys)-EPS,max(xs)+EPS,max(ys)+EPS)))
     tree=STRtree([box(*s['bbox']) for s in spans]);issues=[];compared=0
     for i,s in enumerate(spans):
         for j in tree.query(box(*s['bbox'])):
@@ -140,4 +140,24 @@ def reviewed_overlaps(layer, validator, written, actual, source):
                 ps=list(e.get_points('xy'));tips.extend((ps[0],ps[-1]))
         if not tips or min(math.dist(point,t) for t in tips)>.01:raise ValueError('Native overlap is not confined to an open branch tip')
         accepted.add(found);marks+=1
+    endpoints=set()
+    for v in validator.get('overlap_endpoint_contacts',[]):
+        ei,ej=v['entities'];si,sj=v['spans'];key=(ei,ej,si,sj)
+        if key in endpoints or (ei==ej and si==sj):raise ValueError('Repeated endpoint-contact evidence')
+        a,b=span(ei,si);c,d=span(ej,sj);point=v['point']
+        shared=[p for p in (a,b) if any(math.dist(p[:2],q[:2])<=EPS for q in (c,d)) and math.dist(p[:2],point)<=EPS]
+        if not shared:raise ValueError('Native endpoint mark has no shared endpoint')
+        aa,bb=arc(a,b,a[2]),arc(c,d,c[2])
+        if aa is None and bb is None:raise ValueError('Endpoint-contact proof requires a circular span')
+        ss=[dict(a=p[:2],b=q[:2],arc=r) for p,q,r in ((a,b,aa),(c,d,bb))]
+        found=hits(*ss)
+        if not found or any(kind!='intersection' or math.dist(p,point)>EPS for kind,p in found):
+            raise ValueError('Endpoint contact has a second intersection or shared cutting interval')
+        def tangent(p,q,r):
+            if r is None:return sub(q,p)
+            u=sub(point,r[0]);return (-u[1],u[0])
+        u,w=tangent(a,b,aa),tangent(c,d,bb)
+        cosine=abs(sum(u[k]*w[k] for k in (0,1))/(math.hypot(*u)*math.hypot(*w)))
+        if cosine<1-1e-6:raise ValueError('Native mark is not a near-tangent endpoint')
+        endpoints.add(key);marks+=1
     return marks

@@ -18,6 +18,49 @@ def emit(segments):
 
 
 class DxfTopologyTests(unittest.TestCase):
+    def test_existing_engraving_vertex_incidence_is_one_contact_not_many_spans(self):
+        import tempfile
+        from corel_alpha.dxf_topology import written_self_crossings
+        c=dict(id=1,layer='V90_0.1mm',closed=False,_guard_keys=[0],segments=[
+            ['L',[a,a,b,b]] for a,b in zip([(2,0),(0,0),(-1,1),(-1,-1)],[(0,0),(-1,1),(-1,-1),(0,0)])])
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'glyph.dxf';d=ezdxf.new();m=d.modelspace()
+            m.add_lwpolyline([(2,0),(0,0),(-1,1),(-1,-1),(0,0)],dxfattribs={'layer':c['layer']});d.saveas(p)
+            self.assertEqual(len(written_self_crossings(p,[c],[c])),1)
+            # Adding a new branch at the same coordinate increases incidence;
+            # the original glyph cannot excuse the extra output contacts.
+            e=next(iter(m));e.set_points([(2,0),(0,0),(-1,1),(-1,-1),(0,0),(1,1),(0,0)]);d.saveas(p)
+            self.assertGreater(len(written_self_crossings(p,[c],[c])),1)
+    def test_exact_cubic_line_self_crossing_below_flattening_error(self):
+        from corel_alpha.diagnostics import audit_alpha
+        from corel_alpha.dxf_topology import mixed_source_crossings
+        x=.371234;y=x*x
+        c=dict(id=1,layer='V90_3mm',closed=False,_guard_keys=[0],segments=[
+            ['B',[[-1,1],[-1/3,-1/3],[1/3,-1/3],[1,1]]],
+            ['L',[[1,1],[1,1],[x,y-.5],[x,y-.5]]],
+            ['L',[[x,y-.5],[x,y-.5],[x,y+.00002],[x,y+.00002]]]])
+        exact=mixed_source_crossings(c)
+        self.assertEqual(len(exact),1);self.assertAlmostEqual(exact[0]['point'][1],y,places=9)
+        r=audit_alpha([c],tolerance=.005)
+        self.assertTrue(any(i.get('diagnostic')=='analytic_cubic_line_self_crossing' for i in r['issues']))
+    def test_exact_written_check_finds_nonadjacent_arc_line_loop(self):
+        import tempfile
+        from corel_alpha.dxf_topology import written_self_crossings
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'loop.dxf';d=ezdxf.new()
+            d.modelspace().add_lwpolyline([(0,0,.5),(10,0,0),(5,-5,0),(0,0,0)],format='xyb',dxfattribs={'layer':'CUT_OUT'})
+            d.saveas(p);r=written_self_crossings(p,[dict(id=1,layer='CUT_OUT',_guard_keys=[0])])
+            self.assertTrue(any(set(i['span_indices'])=={0,2} for i in r))
+            self.assertTrue(any(math.dist(i['point'],(1.25,-1.25))<1e-6 for i in r))
+    def test_open_flag_with_repeated_start_has_no_false_loop(self):
+        import tempfile
+        from corel_alpha.dxf_topology import written_self_crossings
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'seam.dxf';d=ezdxf.new()
+            e=d.modelspace().add_lwpolyline([(0,0),(10,0),(5,5),(0,0)],dxfattribs={'layer':'CUT_OUT'});d.saveas(p)
+            self.assertFalse(e.closed)
+            self.assertEqual(written_self_crossings(p,[dict(id=1,layer='CUT_OUT')]),[])
+            self.assertFalse(next(iter(ezdxf.readfile(p).modelspace())).closed)
     def test_midpoint_fit_creates_return_loop_but_tangent_fit_does_not(self):
         fit=convert_cdr.circle_fit
         with patch.object(convert_cdr,'circle_fit',side_effect=lambda p,t,*args:fit(p,t)):

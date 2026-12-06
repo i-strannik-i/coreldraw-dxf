@@ -43,6 +43,23 @@ class SingleExportReviewTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(),b'previous')
 
 class ArcFallbackTests(unittest.TestCase):
+    def test_successful_contour_keeps_its_precision_when_other_contour_retries(self):
+        from corel_alpha.worker import process
+        from contour_dxf import polyline_vertices
+        import ezdxf
+        with tempfile.TemporaryDirectory() as folder:
+            k=.5522847498307936
+            cs=[dict(id=sid,layer='CUT_ON',rgb=[20,40,60],closed=False,segments=[['B',[[x+10,0],[x+10,10*k],[x+10*k,10],[x,10]]]]) for sid,x in ((1,0),(2,30))]
+            p=dict(schema=1,product='CorelDXFAlpha',units='mm',mode='export',target=str(Path(folder)/'arc_alpha.dxf'),contours=cs,optimize=False,require_export_review=True)
+            (Path(folder)/'geometry.json').write_text(json.dumps(p))
+            issue=lambda sid:dict(kind='intersection',ids=[sid],layer='CUT_ON',point=[5+30*(sid-1),5],approx=False)
+            stages=[dict(complete=True,issues=[issue(1),issue(2)])]+[dict(complete=True,issues=[issue(2)])]*3+[dict(complete=True,issues=[])]
+            with patch('vector_audit.audit',side_effect=stages):r=process(folder)
+            es=list(ezdxf.readfile(Path(folder)/'drawing.dxf').modelspace())
+            self.assertEqual(list(es[0].get_points('xyb')),polyline_vertices(cs[0]['segments'],False,.01,True))
+            self.assertGreater(len(es[1]),len(es[0]));self.assertTrue(all(e.has_arc for e in es))
+            self.assertEqual(r['arc_fallback']['attempts'],5)
+
     def run_case(self,folder,persist=False,precision=False,force_lines=False):
         import ezdxf
         from corel_alpha.worker import process
@@ -56,7 +73,7 @@ class ArcFallbackTests(unittest.TestCase):
         (Path(folder)/'geometry.json').write_text(json.dumps(packet))
         bad=dict(complete=True,issues=[dict(kind='intersection',ids=[1],layer='CUT_ON',point=[5,5],approx=False)])
         good=dict(complete=True,issues=[])
-        with patch('vector_audit.audit',side_effect=([bad]*4 if persist else [bad,bad,bad,good] if force_lines else [bad,bad,good] if precision else [bad,good])):
+        with patch('vector_audit.audit',side_effect=([bad]*6 if persist else [bad]*5+[good] if force_lines else [bad,bad,good] if precision else [bad,good])):
             result=process(folder)
         entities=list(ezdxf.readfile(Path(folder)/'drawing.dxf').modelspace())
         return result,entities,packet
@@ -79,7 +96,7 @@ class ArcFallbackTests(unittest.TestCase):
     def test_lines_are_only_last_resort_and_unaffected_arcs_remain(self):
         with tempfile.TemporaryDirectory() as folder:
             result,entities,packet=self.run_case(folder,force_lines=True)
-            self.assertEqual(result['arc_fallback']['attempts'],4)
+            self.assertEqual(result['arc_fallback']['attempts'],6)
             self.assertEqual(result['arc_fallback']['method'],'bounded_lines')
             self.assertFalse(entities[0].has_arc);self.assertTrue(entities[1].has_arc)
             self.assertEqual(result['dxf_geometry']['vertices'],sum(len(e) for e in entities))
@@ -89,7 +106,7 @@ class ArcFallbackTests(unittest.TestCase):
             self.assertNotIn('0.001',result['message'])
             self.assertTrue(result['message'].endswith('Сохранить DXF?'))
             self.assertIn('новое пересечение',result['verification_details'])
-            self.assertIn('отрезки, допуск 0.001 мм',result['verification_details'])
+            self.assertIn('отрезки, минимальный допуск 0.0001 мм',result['verification_details'])
     def test_persistent_defect_still_blocks_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             target=Path(folder)/'arc_alpha.dxf';target.write_bytes(b'previous')

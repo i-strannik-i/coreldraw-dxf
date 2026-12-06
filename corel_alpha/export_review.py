@@ -50,7 +50,14 @@ def describe(response, excluded=(), zero_count=0):
     if guards:
         details.append(f'Промежуточные изменения / записи отклонены: {len(guards)}. Причины: '+
                        '; '.join(sorted({d['reason'] for d in guards}))+'. Эти попытки не приняты; результат последней записи указан в основном сообщении.')
+    contacts=response.get('verified_source_contacts',[])
+    if contacts:
+        details.append(f'Точно подтверждены исходные примыкания ветвей гравировки: {len(contacts)}. '+
+                       'Корни пересечений вычислены на исходных кривых Безье; контакт ограничен точкой у открытого конца. '+
+                       f'Максимальное расстояние от исходного конца: {max(c["source_tip_distance_mm"] for c in contacts):.6f} мм. '+
+                       'Эти места остаются в списке замечаний; они не являются новыми петлями после записи DXF.')
     fallback=response.get('arc_fallback',{})
     if fallback.get('contours'):
-        details.append(f"Запись уточнена для {fallback['contours']} подконтуров: {'дуги' if fallback['method']=='refined_arcs' else 'отрезки'}, допуск {fallback['tolerance_mm']:g} мм.")
+        method='дуги' if fallback['method']=='refined_arcs' else f"дуги: {fallback['arc_contours']}; резервные отрезки: {fallback['line_contours']}" if fallback['method']=='mixed' else 'отрезки'
+        details.append(f"Запись уточнена для {fallback['contours']} подконтуров: {method}, минимальный допуск {fallback['tolerance_mm']:g} мм.")
     return summary,'\n\n'.join(main),'\n\n'.join(details)

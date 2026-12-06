@@ -241,7 +241,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.20";
+        const string Version="0.15.21";
         NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;

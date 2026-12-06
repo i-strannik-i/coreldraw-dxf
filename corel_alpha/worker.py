@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.20'
+VERSION = '0.15.21'
 
 
 def atomic_json(path, value):
@@ -156,6 +156,8 @@ def process(job):
         checked=[c for c in contours if not excluded_from_check(c)]
     from corel_alpha.geometry_guard import identify,guarded,regressions
     contours=identify(contours);checked=[c for c in contours if not excluded_from_check(c)]
+    from copy import deepcopy
+    source_reference=deepcopy(contours)
     guard_report=[]
     source_count=len(contours)
     progress('Проверка исходной геометрии',phase='geometry')
@@ -168,7 +170,7 @@ def process(job):
     loop_applied=[]
     if packet['mode']=='export' and packet.get('optimize',True) and loop_edits:
         candidate,restored=guarded(contours,loop_candidate,'Удаление возвратных петель',check_tolerance,1e-6,
-                                   cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+                                   cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues,source_reference=source_reference)
         guard_report.extend(restored)
         accepted={tuple(c['_guard_keys']):c for c in candidate}
         loop_applied=[e for e in loop_edits if accepted[tuple(contours[e['contour_index']]['_guard_keys'])]['segments']==loop_candidate[e['contour_index']]['segments']]
@@ -187,7 +189,7 @@ def process(job):
             return result
         before_join=contours
         contours,join_report=checked_join(contours,float(packet.get('join_tolerance_mm',.02)),issues,audit_join,progress)
-        contours,restored=guarded(before_join,contours,'Соединение концов',check_tolerance,allow_closing=True,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+        contours,restored=guarded(before_join,contours,'Соединение концов',check_tolerance,allow_closing=True,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues,source_reference=source_reference)
         guard_report.extend(restored)
         if restored:
             accepted=[c['_join'] for c in contours if '_join' in c]
@@ -204,7 +206,7 @@ def process(job):
         segments=c['segments'];before+=len(segments)
         reduced=optimize(segments,fit_tolerance,lambda done,total:progress('Упрощение геометрии',done=done,total=total)) if packet.get('optimize',True) and not excluded_from_check(c) else segments
         after+=len(reduced);optimized.append(dict(c,segments=reduced))
-    optimized,restored=guarded(contours,optimized,'Упрощение кривых',check_tolerance,2*fit_tolerance+1e-6,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues)
+    optimized,restored=guarded(contours,optimized,'Упрощение кривых',check_tolerance,2*fit_tolerance+1e-6,cancelled=lambda:(job/'cancel').exists(),baseline_issues=issues,source_reference=source_reference)
     guard_report.extend(restored);optimization_rejected=bool(restored)
     after=sum(len(c['segments']) for c in optimized)
     if optimized!=contours:
@@ -282,7 +284,8 @@ def process(job):
         output=job/'drawing.dxf'
         fallback_keys=set()
         baseline_dxf=[c for c in contours if not excluded_from_check(c)]
-        retry_steps=[(export_tolerance,profile['arcs']),(export_tolerance/5,profile['arcs']),(min(export_tolerance/10,check_tolerance),profile['arcs']),(min(export_tolerance/50,check_tolerance/5),False)]
+        retry_steps=[(export_tolerance,profile['arcs']),(export_tolerance/5,profile['arcs']),(min(export_tolerance/10,check_tolerance),profile['arcs']),(min(export_tolerance/50,check_tolerance/5),profile['arcs']),(min(export_tolerance/500,check_tolerance/50),profile['arcs']),(min(export_tolerance/500,check_tolerance/50),False)]
+        retry_settings={}
         for attempt, (retry_tolerance,retry_arcs) in enumerate(retry_steps):
             if attempt:
                 model.delete_all_entities()
@@ -290,8 +293,7 @@ def process(job):
                 progress('Запись контуров' if not attempt else 'Уточнение проблемных дуг' if retry_arcs else 'Резервная запись проблемных контуров отрезками',layer=c['layer'])
                 color=c.get('rgb',[0,0,0])
                 true_color=(color[0]<<16)|(color[1]<<8)|color[2]
-                arcs=retry_arcs if tuple(c['_guard_keys']) in fallback_keys else profile['arcs']
-                tolerance=retry_tolerance if tuple(c['_guard_keys']) in fallback_keys else export_tolerance
+                tolerance,arcs=retry_settings.get(tuple(c['_guard_keys']),(export_tolerance,profile['arcs']))
                 model.add_lwpolyline(polyline_vertices(c['segments'],c['closed'],tolerance,arcs),format='xyb',close=c['closed'],dxfattribs={'layer':name,'true_color':true_color,'color':nearest_aci(tuple(color))})
             drawing.saveas(output)
             reread=ezdxf.readfile(output)
@@ -300,15 +302,23 @@ def process(job):
             final=[]
             for c,e in zip(contours,reread.modelspace()):
                 if excluded_from_check(c):continue
-                tolerance=retry_tolerance if tuple(c['_guard_keys']) in fallback_keys else export_tolerance
+                tolerance=retry_settings.get(tuple(c['_guard_keys']),(export_tolerance,profile['arcs']))[0]
                 points=[tuple(p)[:2] for p in make_path(e).flattening(distance=tolerance/4)]
                 # Compare by the original layer even when its DXF name is normalized.
                 final.append(dict(c,closed=bool(e.closed),segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
             post=audit(final,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
-            from corel_alpha.dxf_topology import adjacent_arc_crossings
-            post['issues'].extend(adjacent_arc_crossings(reread.modelspace(),contours))
+            from corel_alpha.dxf_topology import written_self_crossings
+            from corel_alpha.native_acceptance import check as exact_written_check
+            exact_written=exact_written_check(output)
+            # Replace tessellated self marks with exact line/circle findings.
+            # Inter-path contacts remain separate, with their original owners.
+            post['issues']=[i for i in post['issues'] if not (i['kind'] in ('intersection','overlap') and i.get('owners') and len(set(map(tuple,i['owners'])))==1)]
+            post['issues'].extend(written_self_crossings(output,contours,source_reference,exact_written['issues'],reread.modelspace()))
             if not post['complete']:raise ValueError('Повторная проверка DXF не завершена. Файл не сохранён.')
-            defects=regressions(baseline_dxf,final,issues,post['issues'],2*profile['tolerance']+1e-6,cancelled=lambda:(job/'cancel').exists())
+            source_contacts=[]
+            defects=regressions(baseline_dxf,final,issues,post['issues'],2*profile['tolerance']+1e-6,cancelled=lambda:(job/'cancel').exists(),source_contacts=source_contacts,source_reference=source_reference)
+            from corel_alpha.geometry_guard import written_tip_regressions
+            defects.extend(written_tip_regressions(reread.modelspace(),contours,source_reference,exact_written['issues'],cancelled=lambda:(job/'cancel').exists()))
             if any(i['kind']=='zero' for i in post['issues']):
                 raise ValueError('После оптимизации найден нулевой участок. DXF не сохранён.')
             if not defects:break
@@ -318,16 +328,19 @@ def process(job):
                         if tuple(c['_guard_keys']) in affected and any(segment[0]=='B' for segment in c['segments'])}
             if attempt<len(retry_steps)-1 and adjustable:
                 fallback_keys.update(adjustable)
+                for key in adjustable:retry_settings[key]=retry_steps[attempt+1]
                 continue
             atomic_json(job/'postcheck-failure.json',dict(new_defects=defects,issues=post['issues']))
             response.update(blocked_export=True,geometry_guard=guard_report,message='Проверка обнаружила ухудшение после записи DXF. Повторная запись затронутых контуров не устранила проблему. Прежний DXF сохранён; новые дефекты доступны в журнале postcheck-failure.json.')
             atomic_json(job/'result.json',response);atomic_json(job/'status.json',dict(state='done',message=response['message']))
             return response
         fallback_objects={(c['layer'],c['id']) for c in contours if tuple(c['_guard_keys']) in fallback_keys}
-        response['arc_fallback']=dict(objects=len(fallback_objects),contours=len(fallback_keys),method=('refined_arcs' if retry_arcs else 'bounded_lines') if fallback_keys else None,tolerance_mm=retry_tolerance if fallback_keys else export_tolerance,attempts=attempt+1)
-        entity_stats=[dict(id=c['id'],layer=c['layer'],source_segments=len(c['segments']),vertices=len(e),arcs=sum(1 for p in e if abs(p[4])>1e-14),refined=tuple(c['_guard_keys']) in fallback_keys) for c,e in zip(contours,reread.modelspace())]
+        line_count=sum(not setting[1] for setting in retry_settings.values())
+        response['arc_fallback']=dict(objects=len(fallback_objects),contours=len(fallback_keys),method=('mixed' if 0<line_count<len(fallback_keys) else 'bounded_lines' if line_count else 'refined_arcs') if fallback_keys else None,tolerance_mm=min((v[0] for v in retry_settings.values()),default=export_tolerance),attempts=attempt+1,line_contours=line_count,arc_contours=len(fallback_keys)-line_count)
+        entity_stats=[dict(id=c['id'],layer=c['layer'],source_keys=c['_guard_keys'],source_segments=len(c['segments']),vertices=len(e),arcs=sum(1 for p in e if abs(p[4])>1e-14),refined=tuple(c['_guard_keys']) in fallback_keys) for c,e in zip(contours,reread.modelspace())]
         response['dxf_geometry']=dict(vertices=sum(e['vertices'] for e in entity_stats),arcs=sum(e['arcs'] for e in entity_stats),entities=entity_stats)
         response['postcheck']=dict(complete=True,issues=post['issues'],contours=len(final))
+        response['verified_source_contacts']=source_contacts
         existing={(i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) for i in issues}
         extra=[dict(i,stage='DXF',approx=True) for i in post['issues'] if (i['kind'],i['layer'],tuple(i['ids']),tuple(round(x,2) for x in i['point'])) not in existing]
         if extra:

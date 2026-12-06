@@ -58,6 +58,17 @@ def audit_alpha(contours, **options):
         if segments:cleaned.append(dict(c,segments=segments))
     result = audit(cleaned, **options)
     result['issues'].extend(zeros)
+    from corel_alpha.dxf_topology import mixed_source_crossings
+    matched=set()
+    for c in cleaned:
+        for exact in mixed_source_crossings(c):
+            candidates=[n for n,i in enumerate(result['issues']) if n not in matched and i['kind']=='intersection'
+                        and i['layer']==exact['layer'] and i['ids']==exact['ids']
+                        and i.get('owners')==exact.get('owners') and math.dist(i['point'],exact['point'])<=options.get('tolerance',.005)*2]
+            if candidates:
+                n=min(candidates,key=lambda n:math.dist(result['issues'][n]['point'],exact['point']))
+                result['issues'][n]=exact;matched.add(n)
+            else:result['issues'].append(exact);matched.add(len(result['issues'])-1)
     for contour in contours:
         if options.get('cancelled') and options['cancelled']():
             raise InterruptedError('Проверка отменена')
