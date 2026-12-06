@@ -140,7 +140,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.17";
+        const string Version="0.15.18";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -537,7 +537,10 @@ namespace CorelDXFAlpha {
                 if(scratch==null)throw new InvalidDataException("Для точных контуров текста сохраните CDR и повторите операцию. Слой: "+layer);
                 shape.ConvertToCurves();textCount++;await ReadShape(shape,layer,rgb,scale,overrideColor,glyphColor);return;
             }
-            int[] stroke=textColor??((int)shape.Outline.Type!=0?Rgb(shape.Outline.Color):rgb);
+            // A curve may retain a nonzero outline width with an unassigned
+            // (No Color) color. Its cutting geometry is still valid. As with
+            // no outline, use the layer color without reading RGB components.
+            int[] stroke=textColor??((int)shape.Outline.Type!=0&&(int)shape.Outline.Color.Type!=0?Rgb(shape.Outline.Color):rgb);
             int id=(int)shape.StaticID;
             dynamic curve=null;
             try{curve=shape.DisplayCurve;}catch(COMException){if(scratch==null)throw;}

@@ -53,6 +53,7 @@ def nesting(contours,cancelled=None):
         if cancelled and cancelled():raise InterruptedError('Проверка вложенности отменена')
         k=keys(c);box=boxes[k];active=[d for d in active if boxes[keys(d)][2]>=box[0]]
         for d in active:
+            if c['layer']!=d['layer']:continue
             q=keys(d);other=boxes[q]
             for inner,outer,ib,ob in ((c,d,box,other),(d,c,other,box)):
                 if not (ob[0]<=ib[0] and ob[1]<=ib[1] and ob[2]>=ib[2] and ob[3]>=ib[3]):continue

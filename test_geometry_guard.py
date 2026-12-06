@@ -100,11 +100,13 @@ class GeometryGuardTests(unittest.TestCase):
     def test_excluded_information_layers_not_guarded(self):
         cs=identify([square(1)]);cs[0]['layer']='INFO'
         self.assertEqual(guarded(cs,[],'test'),([],[]))
-    def test_nesting_checked_across_operation_layers(self):
+    def test_nesting_does_not_depend_on_other_operation_layers(self):
         before=identify([square(1),square(2,2,2,2)]);before[1]['layer']='CUT_IN'
         after=copy.deepcopy(before);after[1]['segments']=square(2,20,2,2)['segments']
         safe,r=guarded(before,after,'test')
-        self.assertIn('nesting',{d['kind'] for d in r})
+        self.assertEqual(nesting(before),set())
+        self.assertEqual(safe,after)
+        self.assertEqual(r,[])
     def test_actual_dxf_open_flag_blocks_replacement(self):
         import json,tempfile,ezdxf
         from unittest.mock import patch
