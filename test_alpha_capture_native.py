@@ -23,7 +23,7 @@ class NativeCaptureTests(unittest.TestCase):
                             '/reference:Microsoft.CSharp.dll',str(root/'test_alpha_capture_native.cs')],
                            check=True,capture_output=True)
             shutil.copy2(panel,folder/panel.name)
-            for scenario in ('restore','refuse','no-color'):
+            for scenario in ('restore','refuse','no-color','disk-copy','dirty-copy','bad-copy-ids'):
                 with self.subTest(scenario=scenario):
                     cp=subprocess.run([str(exe),str(folder/scenario),scenario],capture_output=True,text=True,timeout=15)
                     self.assertEqual(cp.returncode,0,cp.stdout+cp.stderr)

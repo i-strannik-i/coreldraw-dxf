@@ -106,4 +106,12 @@ class ArcFallbackTests(unittest.TestCase):
         self.assertIn('не завершена',summary)
         self.assertNotIn('Ошибок не найдено',message)
 
+    def test_unverified_loop_repair_is_not_presented_as_verified(self):
+        from corel_alpha.export_review import describe
+        r=dict(contours=1,segments_before=3,segments_after=3,postcheck=dict(complete=False),issue_counts={},loop_repair=dict(applied=1,max_diameter_mm=.145))
+        summary,message,_=describe(r)
+        self.assertIn('не завершена',summary)
+        self.assertIn('итоговая проверка ещё не завершена',message)
+        self.assertNotIn('эти петли устранены',message)
+
 if __name__=='__main__':unittest.main()

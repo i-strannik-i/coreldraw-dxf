@@ -16,7 +16,8 @@ using System.Windows.Threading;
 
 namespace CorelDXFAlpha {
     // One window owns progress, the optional final decision and the outcome.
-    // ShowDialog keeps Corel's UI dispatcher pumping while disabling edits.
+    // The host keeps pumping messages; AlphaPanel disables its owner while
+    // this window is visible instead of nesting a WPF ShowDialog loop.
     public sealed class ExportProgressWindow : Window {
         sealed class StageRow {
             public string Key; public CheckBox Mark; public ProgressBar Meter; public TextBlock State;
@@ -140,7 +141,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.18";
+        const string Version="0.15.19";
         dynamic app;
         TextBlock status,summary;
         TextBox log;
@@ -685,6 +686,24 @@ namespace CorelDXFAlpha {
                 throw new InvalidDataException("Допуск соединения: от 0,001 до 1 мм.");
             return value;
         }
+        void OpenCaptureCopy(dynamic doc,int page,string source) {
+            if(!(bool)doc.Dirty&&!String.IsNullOrWhiteSpace(source)&&File.Exists(source)) {
+                // Reopen an independent disk copy of a clean saved drawing.
+                // Never enter Corel's in-memory Duplicate/Close path here.
+                string diskCopy=Path.Combine(job??Home,"capture-"+Guid.NewGuid().ToString("N")+".cdr");
+                File.Copy(source,diskCopy);TracePhase("capture.disk.open");
+                scratch=app.OpenDocument(diskCopy,0);captureFromDisk=true;
+                scratch.Pages[page].Activate();
+                ValidateCopyIds(doc.Pages[page].Shapes,scratch.Pages[page].Shapes);
+                TracePhase("capture.disk.ready");
+            }else{
+                // Unsaved edits must come from the live document, never from
+                // an older disk version. Original objects remain untouched.
+                TracePhase("capture.duplicate.begin");scratch=doc.Duplicate();
+                TracePhase("capture.duplicate.activate");scratch.Pages[page].Activate();
+                TracePhase("capture.duplicate.ready");
+            }
+        }
         async Task<Dictionary<string,object>> Capture(string mode) {
             VerifyCorelThread("capture.begin");
             if(app==null)throw new InvalidOperationException("Нет подключения к окну CorelDRAW.");
@@ -709,38 +728,21 @@ namespace CorelDXFAlpha {
             }
             foreach(dynamic shape in sourceRoots)if(NeedsTextCopy(shape)){needsCopy=true;break;}
             TracePhase(needsCopy?"capture.plan.text_copy":"capture.plan.readonly");
-            bool previousEvents=(bool)app.EventsEnabled;bool copiedCapture=false;app.EventsEnabled=false;
+            bool previousEvents=(bool)app.EventsEnabled;bool copiedCapture=false;Exception captureError=null;app.EventsEnabled=false;
             try {
                 if(needsCopy){
-                TracePhase("capture.duplicate.begin");
                 try{
-                    scratch=doc.Duplicate();
-                    TracePhase("capture.duplicate.activate");
-                    scratch.Pages[page].Activate();
-                    TracePhase("capture.duplicate.ready");
-                } catch(COMException error){
-                    TracePhase("capture.duplicate.failed");
+                    OpenCaptureCopy(doc,page,source);
+                } catch(Exception error){
+                    if(!(error is COMException)&&!(error is IOException)&&!(error is InvalidDataException)&&!(error is ArgumentException))throw;
+                    TracePhase("capture.copy.failed");
                     CloseCaptureCopy(doc);
-                    AddLog("CorelDRAW не смог дублировать документ (0x"+error.ErrorCode.ToString("X8")+").");
-                    if(!(bool)doc.Dirty&&!String.IsNullOrWhiteSpace(source)&&File.Exists(source)){
-                        string diskCopy=Path.Combine(job??Home,"capture-"+Guid.NewGuid().ToString("N")+".cdr");
-                        try{
-                            File.Copy(source,diskCopy);
-                            TracePhase("capture.disk.open");
-                            scratch=app.OpenDocument(diskCopy,0);
-                            captureFromDisk=true;
-                            scratch.Pages[page].Activate();
-                            ValidateCopyIds(doc.Pages[page].Shapes,scratch.ActivePage.Shapes);
-                            TracePhase("capture.disk.ready");
-                        }catch(Exception diskError){
-                            if(!(diskError is COMException)&&!(diskError is IOException)&&!(diskError is InvalidDataException)&&!(diskError is ArgumentException))throw;
-                            CloseCaptureCopy(doc);captureFromDisk=false;
-                            AddLog("Не удалось открыть безопасную копию: "+diskError.Message);
-                        }
-                    }
+                    captureFromDisk=false;
+                    AddLog("Не удалось подготовить безопасную копию: "+error.Message);
                 }
                 }
                 if(needsCopy&&scratch==null)throw new InvalidDataException("CorelDRAW не создал рабочую копию для преобразования объектов. Сохраните CDR и повторите операцию. Неполный результат не экспортируется.");
+                if(scratch!=null)await RestoreCaptureSource(scratch,page);
                 dynamic captureDocument=scratch??doc;
                 if(scratch==null){
                     TracePhase("capture.source.readonly");
@@ -767,12 +769,14 @@ namespace CorelDXFAlpha {
                         AddLog("CorelDRAW не прочитал INFO: "+readError.Message);
                     }
                 }
-            } finally {
+            } catch(Exception error){captureError=error;}
+            finally {
                 copiedCapture=scratch!=null;
                 try{CloseCaptureCopy(doc);}
                 finally{app.EventsEnabled=previousEvents;}
             }
             if(copiedCapture)await RestoreCaptureSource(doc,page);
+            if(captureError!=null)System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captureError).Throw();
             TraceCaptureState(doc,page,"after_read");
             if(!SameDocument((object)app.ActiveDocument,(object)doc)||(int)doc.ActivePage.Index!=page)throw new InvalidOperationException("Документ или страница изменились во время чтения. Повторите операцию.");
             if(infoOmitted){
@@ -1271,17 +1275,31 @@ namespace CorelDXFAlpha {
             if(exportWindow!=null)return exportWindow.ConfirmAsync(message,diagnostics);
             return Task.FromResult(MessageBox.Show(message,"CorelDXF — проверка перед экспортом",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes);
         }
+        [DllImport("user32.dll")]static extern bool EnableWindow(IntPtr window,bool enabled);
+        [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr window);
         void Run(string mode){StartOnCorelThread(()=>{
             if(mode!="export"){RunOnUi(mode);return;}
             if(busy||exportWindow!=null)return;
             exportWindow=new ExportProgressWindow(separateNear.IsChecked==true,separateTrash.IsChecked==true,optimized.IsChecked==true,routeEnabled.IsChecked==true,joinEnabled.IsChecked==true);exportOutcome=null;cancelled=false;job=null;
             IntPtr owner=Process.GetCurrentProcess().MainWindowHandle;
             if(owner!=IntPtr.Zero)new System.Windows.Interop.WindowInteropHelper(exportWindow).Owner=owner;
+            bool restoreOwner=owner!=IntPtr.Zero&&IsWindowEnabled(owner);
+            var window=exportWindow;
             exportWindow.CancelRequested+=()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"cancel");};
             exportProgressTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
             string last=null;exportProgressTimer.Tick+=(s,e)=>{if(status.Text!=last){last=status.Text;exportWindow.Report(last,-1,0,null);}};exportProgressTimer.Start();
-            exportWindow.ContentRendered+=(s,e)=>Dispatcher.BeginInvoke(new Action(()=>{if(cancelled)exportWindow.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
-            try{exportWindow.ShowDialog();}finally{exportProgressTimer.Stop();exportProgressTimer=null;exportWindow=null;}
+            Action cleanup=()=>{
+                if(exportProgressTimer!=null){exportProgressTimer.Stop();exportProgressTimer=null;}
+                if(Object.ReferenceEquals(exportWindow,window))exportWindow=null;
+                if(restoreOwner)EnableWindow(owner,true);
+            };
+            window.Closed+=(s,e)=>cleanup();
+            window.ContentRendered+=(s,e)=>Dispatcher.BeginInvoke(new Action(()=>{if(cancelled)window.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
+            // Return from Corel's native input callback before the operation
+            // starts. ShowDialog can starve WPF's queue on a cold host, leaving
+            // ContentRendered, timers and even Cancel unprocessed forever.
+            try{window.Show();if(restoreOwner)EnableWindow(owner,false);}
+            catch{cleanup();throw;}
         });}
         async void RunOnUi(string mode) {
             if(busy)return;

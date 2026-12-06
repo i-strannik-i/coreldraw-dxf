@@ -7,18 +7,31 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using CorelDXFAlpha;
 
-public class CaptureApp { public CaptureDoc ActiveDocument; }
+public class CaptureApp {
+    public CaptureDoc ActiveDocument,DiskCopy;public int DiskOpens;
+    public CaptureDoc OpenDocument(string path,int flags){
+        if(File.ReadAllText(path)!="snapshot")throw new Exception("Disk snapshot content changed");
+        DiskOpens++;ActiveDocument=DiskCopy;return DiskCopy;
+    }
+}
+public class CaptureShapeId {public int StaticID=77,Type=3;}
+public class CaptureShapeList {
+    public CaptureShapeId Shape=new CaptureShapeId();public int Count {get{return 1;}}
+    public CaptureShapeId this[int index] {get{if(index!=1)throw new Exception("Invalid shape index");return Shape;}}
+}
 public class CapturePages {
     public CaptureDoc Doc;
     public CapturePage this[int index] {get{return new CapturePage {Doc=Doc,Index=index};}}
 }
 public class CapturePage {
     public CaptureDoc Doc;public int Index;
+    public CaptureShapeList Shapes {get{return Doc.Shapes;}}
     public void Activate(){Dispatcher.CurrentDispatcher.BeginInvoke(new Action(()=>Doc.ActivePage=this));}
 }
 public class CaptureDoc {
     public CaptureApp App;public string FullFileName="same-name.cdr";public CapturePage ActivePage;
-    public CapturePages Pages;public bool RefuseActivation;
+    public CapturePages Pages;public bool RefuseActivation,Dirty;public int Duplicates;public CaptureShapeList Shapes=new CaptureShapeList();
+    public CaptureDoc Duplicate(){Duplicates++;if(!Dirty)throw new Exception("Clean saved drawing must not use Duplicate");return new CaptureDoc(App);}
     public CaptureDoc(CaptureApp app){App=app;Pages=new CapturePages {Doc=this};ActivePage=Pages[1];}
     public void Activate(){if(!RefuseActivation)Dispatcher.CurrentDispatcher.BeginInvoke(new Action(()=>{App.ActiveDocument=this;ActivePage=Pages[1];}));}
 }
@@ -50,6 +63,20 @@ public class CaptureNativeTest {
             var app=new CaptureApp();var source=new CaptureDoc(app);var other=new CaptureDoc(app);app.ActiveDocument=other;
             var panel=new AlphaPanel(app);var flags=BindingFlags.Instance|BindingFlags.NonPublic;
             typeof(AlphaPanel).GetField("job",flags).SetValue(panel,args[0]);Directory.CreateDirectory(args[0]);
+            if(args[1]=="disk-copy"||args[1]=="dirty-copy"||args[1]=="bad-copy-ids"){
+                string path=Path.Combine(args[0],"source.cdr");File.WriteAllText(path,"snapshot");source.FullFileName=path;
+                app.DiskCopy=new CaptureDoc(app);source.Dirty=args[1]=="dirty-copy";
+                if(args[1]=="bad-copy-ids")app.DiskCopy.Shapes.Shape.StaticID=999;
+                try{
+                    typeof(AlphaPanel).GetMethod("OpenCaptureCopy",flags).Invoke(panel,new object[]{source,1,path});
+                    if(args[1]=="bad-copy-ids")throw new Exception("Changed shape IDs accepted");
+                }catch(TargetInvocationException e){if(args[1]!="bad-copy-ids"||!(e.InnerException is InvalidDataException))throw;}
+                bool disk=(bool)typeof(AlphaPanel).GetField("captureFromDisk",flags).GetValue(panel);
+                if(source.Dirty){if(disk||source.Duplicates!=1||app.DiskOpens!=0)throw new Exception("Unsaved edits replaced with disk content");}
+                else if(!disk||source.Duplicates!=0||app.DiskOpens!=1)throw new Exception("Disk copy not preferred for clean saved drawing");
+                if(source.FullFileName!=path||File.ReadAllText(path)!="snapshot")throw new Exception("Source drawing changed");
+                Console.WriteLine("PASS "+args[1]);return 0;
+            }
             if(args[1]=="no-color"){
                 typeof(AlphaPanel).GetField("contours",flags).SetValue(panel,new List<object>());
                 var read=(Task)typeof(AlphaPanel).GetMethod("ReadShape",flags).Invoke(panel,new object[]{new NoColorShape(),"OUT",new int[]{12,34,56},1.0,false,null});

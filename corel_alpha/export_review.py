@@ -27,13 +27,16 @@ def describe(response, excluded=(), zero_count=0):
                     '; '.join(sorted({str(i.get('layer',''))+': '+str(i.get('reason','')) for i in excluded})))
     lr=response.get('loop_repair',{})
     if lr.get('applied'):
-        main.append(f"Предлагается удалить возвратные петли: {lr['applied']}; наибольшая — {lr['max_diameter_mm']:.3f} мм по диагонали. В DXF сохраняются оба внешних участка кривой, её замкнутость и слой. Исходный CDR не меняется.")
+        state='В подготовленном DXF эти петли устранены.' if post.get('complete') and not response.get('blocked_export') else 'Исправление подготовлено; итоговая проверка ещё не завершена.'
+        main.append(f"В исходном чертеже найдены возвратные петли: {lr['applied']}. "+state+' Исходный CDR не изменён.')
     if zero_count:
         main.append(f'Найдено нулевых сегментов: {zero_count}. Предлагается отделить их на непечатный слой _DXF_ZERO__ с метками, без изменения остальной геометрии. Ctrl+Z отменяет перенос.')
     if has_notes and response.get('suggestions'):
         main.append('Что можно сделать:\n'+'\n'.join(response['suggestions']))
-    if lr.get('applied') or zero_count:
+    if zero_count:
         main.append('Применить перечисленные исправления и сохранить DXF'+(' с указанными замечаниями?' if has_notes else '?'))
+    elif lr.get('applied'):
+        main.append('Сохранить проверенный DXF'+(' с указанными замечаниями?' if has_notes else '?'))
     else:
         main.append('Сохранить DXF'+(' с указанными замечаниями?' if has_notes else '?'))
 
@@ -41,6 +44,8 @@ def describe(response, excluded=(), zero_count=0):
     details=[f"Контуров: {response['contours']}. Сегменты исходных кривых: {response['segments_before']} → {response['segments_after']}.",
              f"Соединений: {jr.get('joined',0)}; замыканий: {jr.get('closed',0)}; оставшихся близких стыков: {len(response.get('remaining_join_pairs',[]))}.",
              f"Вершин DXF: {dg.get('vertices',0)}; дуговых участков: {dg.get('arcs',0)}. Холостой путь внутри слоёв: {rr.get('travel_before_mm',0):.1f} → {rr.get('travel_after_mm',0):.1f} мм."]
+    if lr.get('applied'):
+        details.append(f"Исправлено исходных возвратных петель: {lr['applied']}; наибольшая — {lr['max_diameter_mm']:.3f} мм по диагонали. Сохранены внешние участки кривой, замкнутость и слой.")
     guards=response.get('geometry_guard',[])
     if guards:
         details.append(f'Промежуточные изменения / записи отклонены: {len(guards)}. Причины: '+
