@@ -241,7 +241,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.21";
+        const string Version="0.15.22";
         NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;
@@ -1527,7 +1527,7 @@ namespace CorelDXFAlpha {
                 else {status.Text=mode=="check"?(issueMarkers.Count>0?"Найдены места: "+issueMarkers.Count+". Выберите строку.":"Проверка завершена: замечаний нет."):"Оптимизация рассчитана для DXF";AddLog(mode=="check"?(moved+nearMoved+trash+zeroMoved>0?"Уникальная геометрия сохранена; дубли и мелкие подконтуры находятся на технических слоях.":"Геометрия исходных объектов не изменена."):(moved+nearMoved+trash+zeroMoved>0?"Дубли и мелкие подконтуры сохранены на технических слоях. Ctrl+Z отменяет переносы.":"Геометрия исходного CDR не изменена. Оптимизация применяется при экспорте DXF."));}
                 AddLog("Журнал сохранён.");
                 TracePhase("run.done");
-            }catch(OperationCanceledException ex){status.Text=ex.Message;AddLog(ex.Message);}
+            }catch(OperationCanceledException ex){cancelled=true;status.Text=ex.Message;AddLog(ex.Message);}
             catch(Exception ex){Failure(ex);}
             finally{
                 Busy(false);mail.IsEnabled=job!=null;

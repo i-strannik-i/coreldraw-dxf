@@ -45,6 +45,9 @@ def group_markers(issues, tolerance=.1):
 
 
 def audit_alpha(contours, **options):
+    # The export guard needs every finding, not the legacy UI's first 1000.
+    # A full finding list does not disable the independent comparison budget.
+    options.setdefault('limit',None)
     # A zero span splits ordinal adjacency in the shared crossing detector.
     # Diagnose it explicitly, then check crossings on the remaining spans so
     # a normal corner next to a zero node is not also reported as a crossing.

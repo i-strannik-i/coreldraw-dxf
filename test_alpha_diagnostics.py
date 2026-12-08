@@ -7,6 +7,12 @@ def contour(points,closed=True,layer='OUT',sid=1):
     return dict(id=sid,layer=layer,closed=closed,segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])])
 
 class AlphaDiagnosticTests(unittest.TestCase):
+    def test_alpha_validation_is_not_truncated_at_1000_marks(self):
+        cs=[contour([(x,-1),(x,1)],False,'V90',x+1) for x in range(1001)]
+        cs.append(contour([(-1,0),(1002,0)],False,'V90',2000))
+        r=audit_alpha(cs)
+        self.assertTrue(r['complete'])
+        self.assertEqual(len(r['issues']),1001)
     def test_narrow_spike_is_reported_where_standard_crossing_test_has_no_crossing(self):
         c=contour([(0,0),(50,0),(1,.01),(0,10),(0,0)])
         r=audit_alpha([c]);s=[i for i in r['issues'] if i['kind']=='spike']

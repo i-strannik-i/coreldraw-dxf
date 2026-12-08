@@ -20,6 +20,19 @@ class AuditTests(unittest.TestCase):
         result=audit([a,b],limit=1)
         self.assertEqual({i['layer'] for i in result['issues']},{'OUT','BACK_OUT'})
         self.assertFalse(result['complete'])
+    def test_unlimited_findings_preserve_more_than_1000_crossings(self):
+        cs=[contour([(x,-1),(x,1)],sid=x+1) for x in range(1001)]
+        cs.append(contour([(-1,0),(1002,0)],sid=2000))
+        capped=audit(cs)
+        full=audit(cs,limit=None)
+        self.assertFalse(capped['complete'])
+        self.assertTrue(capped['layers'][0]['issue_limit_reached'])
+        self.assertTrue(full['complete'])
+        self.assertEqual(len(full['issues']),1001)
+        from vector_audit import require_complete
+        with self.assertRaisesRegex(ValueError,'предел списка'):
+            require_complete(capped)
+        require_complete(full)
     def test_results_follow_category_order(self):
         c=[contour([(0,0),(0,0),(10,0),(5,0)],layer='CUT_OUT'),
            contour([(6,-5),(6,5)],2,layer='CUT_OUT'),

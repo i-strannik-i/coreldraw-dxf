@@ -7,6 +7,17 @@ from duplicate_geometry import duplicate_groups, duplicate_removals
 ISSUE_ORDER = ('duplicate', 'zero', 'overlap', 'intersection', 'open')
 
 
+def require_complete(result, stage='Проверка геометрии'):
+    if result['complete']:return
+    layers=[]
+    for row in result.get('layers',[]):
+        if row['complete']:continue
+        reason='достигнут предел сравнений' if row.get('comparison_limit_reached') else 'достигнут предел списка замечаний'
+        layers.append('слой «'+row['layer']+'»: '+reason)
+    detail='; '.join(layers) or 'проверены не все участки'
+    raise ValueError(stage+' не завершена: '+detail+'. Отмена пользователем не запрашивалась. DXF не заменён; подробности сохранены в журнале.')
+
+
 def flatten(points, error=.005, depth=0):
     if max(distance_to_chord(p, points[0], points[-1]) for p in points[1:3]) <= error:
         return [points[0], points[-1]]
@@ -81,10 +92,10 @@ def _audit_layer(contours, tolerance, limit, report):
     report('Поиск дублей',0,len(contours))
     duplicates=duplicate_groups(contours,lambda done,total:report('Поиск дублей',done,total))
     whole_copies,partial_copies=duplicate_removals(duplicates)
-    issues.extend(duplicates[:limit])
+    issues.extend(duplicates if limit is None else duplicates[:limit])
     def add(kind,point,ids,layer,approx=False,owners=None,span=None):
         key=(kind,tuple(sorted(set(ids))),tuple(map(tuple,owners or [])),round(point[0],2),round(point[1],2),tuple(map(tuple,span or [])))
-        if key not in seen and len(issues)<limit:
+        if key not in seen and (limit is None or len(issues)<limit):
             seen.add(key)
             item=dict(kind=kind,point=point,ids=sorted(set(ids)),layer=layer,approx=approx)
             if owners is not None:item['owners']=owners
@@ -150,7 +161,9 @@ def _audit_layer(contours, tolerance, limit, report):
             for point in (segs[0][1][0],segs[-1][1][-1]):
                 add('open',point,[c['id']],c['layer'])
     report('Готово',len(spans),len(spans))
-    return {'issues':issues,'complete':complete and len(issues)<limit,'segments':len(spans),'comparisons':comparisons}
+    capped=limit is not None and len(issues)>=limit
+    return {'issues':issues,'complete':complete and not capped,'segments':len(spans),'comparisons':comparisons,
+            'issue_limit_reached':capped,'comparison_limit_reached':not complete}
 
 
 def ambiguous_endpoints(contours, tolerance):

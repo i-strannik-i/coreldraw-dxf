@@ -13,7 +13,7 @@ import traceback
 if not getattr(sys, 'frozen', False):
     sys.path[:0] = [str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parents[1]/'engine'), str(Path(__file__).resolve().parents[1]/'corel_export')]
 
-VERSION = '0.15.21'
+VERSION = '0.15.22'
 
 
 def atomic_json(path, value):
@@ -61,6 +61,7 @@ def validate(packet):
 def process(job):
     import ezdxf
     from corel_alpha.diagnostics import audit_alpha,group_markers,quarantine_plan
+    from vector_audit import require_complete
     from optimize_curves import optimize
     from contour_dxf import polyline_vertices
     from save_outputs import publish_file
@@ -163,7 +164,7 @@ def process(job):
     progress('Проверка исходной геометрии',phase='geometry')
     result=audit_alpha(checked,tolerance=check_tolerance,progress=lambda layer,index,total,stage,done,count:progress(stage,layer=layer,done=done,total=count),cancelled=lambda:(job/'cancel').exists())
     issues=result['issues'];counts=dict(Counter(i['kind'] for i in issues))
-    if not result['complete']:raise InterruptedError('Проверка отменена')
+    require_complete(result)
     from corel_alpha.loop_repair import propose as propose_loops
     progress('Проверка возвратных петель',phase='geometry')
     loop_candidate,loop_edits=propose_loops(contours,issues=issues,cancelled=lambda:(job/'cancel').exists())
@@ -178,14 +179,14 @@ def process(job):
         if loop_applied:
             checked=[c for c in contours if not excluded_from_check(c)]
             result=audit_alpha(checked,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
-            if not result['complete']:raise InterruptedError('Проверка исправления петель не завершена')
+            require_complete(result,'Проверка исправления петель')
             issues=result['issues']
     join_report=dict(enabled=False,joined=0,closed=0,connectors=0,ambiguous_tips=0)
     if packet.get('join_enabled',False):
         def audit_join(values):
             progress('Проверка соединённых цепочек')
             result=audit_alpha([c for c in values if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
-            if not result['complete']:raise InterruptedError('Проверка соединения отменена')
+            require_complete(result,'Проверка соединения')
             return result
         before_join=contours
         contours,join_report=checked_join(contours,float(packet.get('join_tolerance_mm',.02)),issues,audit_join,progress)
@@ -211,7 +212,7 @@ def process(job):
     after=sum(len(c['segments']) for c in optimized)
     if optimized!=contours:
         fitted_audit=audit_alpha([c for c in optimized if not excluded_from_check(c)],tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists())
-        if not fitted_audit['complete']:raise InterruptedError('Проверка упрощения отменена')
+        require_complete(fitted_audit,'Проверка упрощения')
         issues=fitted_audit['issues']
     progress('Порядок пути по слоям',phase='route')
     route_report=dict(enabled=False)
@@ -306,7 +307,7 @@ def process(job):
                 points=[tuple(p)[:2] for p in make_path(e).flattening(distance=tolerance/4)]
                 # Compare by the original layer even when its DXF name is normalized.
                 final.append(dict(c,closed=bool(e.closed),segments=[('L',[a,a,b,b]) for a,b in zip(points,points[1:])]))
-            post=audit(final,tolerance=check_tolerance,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
+            post=audit(final,tolerance=check_tolerance,limit=None,cancelled=lambda:(job/'cancel').exists(),progress=lambda layer,index,total,stage,done,count:progress('Повторная проверка DXF: '+stage,layer=layer,done=done,total=count))
             from corel_alpha.dxf_topology import written_self_crossings
             from corel_alpha.native_acceptance import check as exact_written_check
             exact_written=exact_written_check(output)
@@ -314,7 +315,7 @@ def process(job):
             # Inter-path contacts remain separate, with their original owners.
             post['issues']=[i for i in post['issues'] if not (i['kind'] in ('intersection','overlap') and i.get('owners') and len(set(map(tuple,i['owners'])))==1)]
             post['issues'].extend(written_self_crossings(output,contours,source_reference,exact_written['issues'],reread.modelspace()))
-            if not post['complete']:raise ValueError('Повторная проверка DXF не завершена. Файл не сохранён.')
+            require_complete(post,'Повторная проверка DXF')
             source_contacts=[]
             defects=regressions(baseline_dxf,final,issues,post['issues'],2*profile['tolerance']+1e-6,cancelled=lambda:(job/'cancel').exists(),source_contacts=source_contacts,source_reference=source_reference)
             from corel_alpha.geometry_guard import written_tip_regressions

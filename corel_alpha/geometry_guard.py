@@ -348,7 +348,8 @@ def guarded(before,candidate,stage,tolerance=.005,allowance=1e-5,allow_closing=F
     current=deepcopy(candidate);reports=[]
     def audit(cs):
         r=audit_alpha([c for c in cs if not excluded_from_check(c)],tolerance=tolerance,cancelled=cancelled)
-        if not r['complete']:raise InterruptedError('Защитная проверка не завершена')
+        from vector_audit import require_complete
+        require_complete(r,'Защитная проверка')
         return r['issues']
     baseline=audit(before) if baseline_issues is None else baseline_issues
     original={i:c for c in before for i in keys(c)}

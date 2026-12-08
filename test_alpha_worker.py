@@ -68,6 +68,15 @@ class AlphaWorkerTests(unittest.TestCase):
             p=self.packet(folder);target=Path(p['target']);target.write_bytes(b'previous');(Path(folder)/'cancel').touch()
             with self.assertRaises(InterruptedError):self.run_packet(folder,p)
             self.assertEqual(target.read_bytes(),b'previous')
+    def test_incomplete_audit_is_not_reported_as_user_cancellation(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            p=self.packet(folder);target=Path(p['target']);target.write_bytes(b'previous')
+            result=dict(complete=False,issues=[],layers=[dict(layer='CUT_OUT',complete=False,comparison_limit_reached=True)])
+            with patch('corel_alpha.diagnostics.audit_alpha',return_value=result):
+                with self.assertRaisesRegex(ValueError,'предел сравнений'):
+                    self.run_packet(folder,p)
+            self.assertEqual(target.read_bytes(),b'previous')
     def test_packet_rejects_invalid_units_and_nonfinite_points(self):
         p=self.packet('x');p['units']='inch'
         with self.assertRaises(ValueError):validate(p)
