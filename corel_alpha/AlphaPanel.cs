@@ -304,7 +304,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.24";
+        const string Version="0.15.25";
         NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;
@@ -1610,7 +1610,6 @@ namespace CorelDXFAlpha {
                     bool saved=exportOutcome!=null&&exportOutcome.ContainsKey("saved_dxf");
                     string path=saved?(string)exportOutcome["saved_dxf"]:null;
                     var lines=new List<string>();
-                    if(saved){lines.Add("Файл: "+path);if(exportOutcome.ContainsKey("backup")&&exportOutcome["backup"]!=null)lines.Add("Резервная копия: "+exportOutcome["backup"]);lines.Add(summary.Text);}
                     if(exportOutcome!=null){
                         if(exportOutcome.ContainsKey("issue_counts")){var counts=(Dictionary<string,object>)exportOutcome["issue_counts"];var notes=new List<string>();foreach(var item in counts)notes.Add(IssueName(item.Key)+": "+item.Value);lines.Add("Замечания геометрии и DXF: "+(notes.Count>0?String.Join("; ",notes.ToArray()):"нет"));}
                         if(exportOutcome.ContainsKey("loop_repair")){var lr=(Dictionary<string,object>)exportOutcome["loop_repair"];if(Convert.ToInt32(lr["applied"])>0)lines.Add("Возвратные петли: исправлено "+lr["applied"]+". Исходный CDR не менялся.");}
@@ -1620,7 +1619,6 @@ namespace CorelDXFAlpha {
                             if(RouteReportPresentation.Rows(rr).Count==0)lines.Add(RouteReportPresentation.Text(rr));
                         }
                     }
-                    if(job!=null)lines.Add("Журнал: "+job);
                     exportWindow.Finish(saved,cancelled,status.Text,String.Join("\n\n",lines.ToArray()),path,job,exportOutcome!=null&&exportOutcome.ContainsKey("verification_details")?(string)exportOutcome["verification_details"]:null);
                 }
             }
