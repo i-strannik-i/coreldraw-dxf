@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Collections;
 using System.Collections.Generic;
@@ -123,7 +123,9 @@ namespace CorelDXFAlpha {
             public string Key; public CheckBox Mark; public ProgressBar Meter; public TextBlock State;
             public bool Enabled;
         }
-        TextBlock heading,stage,timing;
+        TextBlock heading,stage,timing,findings;
+        public bool IsAnalysis {get;private set;}
+        string operation;
         TextBox details;
         List<StageRow> stages=new List<StageRow>();
         int activeStage=-1;
@@ -136,13 +138,14 @@ namespace CorelDXFAlpha {
         bool completed,cancelRequested;
         string outputPath,jobPath;
         public event Action CancelRequested;
-        public ExportProgressWindow(bool near=true,bool trash=true,bool simplify=true,bool route=true,bool join=true) {
-            Title="CorelDXF — экспорт DXF";Width=760;Height=Math.Min(740,SystemParameters.WorkArea.Height-32);MinWidth=650;MinHeight=500;
+        public ExportProgressWindow(bool near=true,bool trash=true,bool simplify=true,bool route=true,bool join=true,string mode="export") {
+            IsAnalysis=mode!="export";operation=mode=="optimize"?"Оптимизация":"Проверка";
+            Title=IsAnalysis?(mode=="check"?"CorelDXF — тест чертежа":"CorelDXF — оптимизация"):"CorelDXF — экспорт DXF";Width=760;Height=Math.Min(740,SystemParameters.WorkArea.Height-32);MinWidth=650;MinHeight=500;
             WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
             Background=new SolidColorBrush(Color.FromRgb(35,43,50));Foreground=Brushes.White;
             var root=new Grid {Margin=new Thickness(22)};Content=root;
             for(int i=0;i<5;i++)root.RowDefinitions.Add(new RowDefinition {Height=i==3?new GridLength(1,GridUnitType.Star):GridLength.Auto});
-            heading=new TextBlock {Text="Подготовка экспорта",FontSize=22,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,10)};root.Children.Add(heading);
+            heading=new TextBlock {Text=IsAnalysis?operation+" чертежа":"Подготовка экспорта",FontSize=22,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,10)};root.Children.Add(heading);
             stage=new TextBlock {Text="Чтение чертежа…",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8),MinHeight=34};Grid.SetRow(stage,1);root.Children.Add(stage);
             var meters=new StackPanel();Grid.SetRow(meters,2);root.Children.Add(meters);
             AddStage(meters,"read","Чтение и подготовка кривых",true);
@@ -152,8 +155,13 @@ namespace CorelDXFAlpha {
             AddStage(meters,"geometry",join?"Проверка геометрии и соединение концов":"Проверка геометрии",true);
             AddStage(meters,"simplify","Упрощение кривых",simplify);
             AddStage(meters,"route","Порядок пути по слоям",route);
-            AddStage(meters,"dxf","Запись и обратная проверка DXF",true);
-            AddStage(meters,"save","Сохранение файла",true);
+            if(IsAnalysis){
+                AddStage(meters,mode=="check"?"marks":"result",mode=="check"?"Результаты и метки на чертеже":"Результаты оптимизации",true);
+                findings=new TextBlock {Text="Найдено замечаний: подсчёт…",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,4),Foreground=Brushes.LightSkyBlue};meters.Children.Add(findings);
+            }else{
+                AddStage(meters,"dxf","Запись и обратная проверка DXF",true);
+                AddStage(meters,"save","Сохранение файла",true);
+            }
             timing=new TextBlock {Text="Время: 0:00 · галочка — этап завершён",Margin=new Thickness(0,8,0,10),Foreground=Brushes.LightGray};meters.Children.Add(timing);
             details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Каждый рабочий слой обрабатывается отдельно. INFO и # не участвуют в проверках и оптимизации. Галочки показывают результат выполнения; настройки задаются в основной панели."};Grid.SetRow(details,3);root.Children.Add(details);
             var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};Grid.SetRow(buttons,4);root.Children.Add(buttons);
@@ -167,6 +175,8 @@ namespace CorelDXFAlpha {
             Closed+=(s,e)=>clock.Stop();
             ActivateStage("read");
         }
+        public void SetFindings(string text){if(IsAnalysis)findings.Text=text;}
+        public void SetJournal(string text){if(IsAnalysis&&details.Text!=text){details.Text=text;details.ScrollToEnd();}}
         void AddStage(Panel parent,string key,string title,bool enabled) {
             var row=new Grid {Margin=new Thickness(0,3,0,3),MinHeight=28};
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
@@ -229,11 +239,11 @@ namespace CorelDXFAlpha {
         }
         public void Finish(bool success,bool wasCancelled,string message,string information,string path,string job,string diagnostics=null) {
             completed=true;clock.Stop();elapsed.Stop();
-            heading.Text=success?"Экспорт завершён":wasCancelled?"Экспорт отменён":"Экспорт не завершён";stage.Text=message;
+            heading.Text=IsAnalysis?(operation+(success?" завершена":wasCancelled?" отменена":" не завершена")):(success?"Экспорт завершён":wasCancelled?"Экспорт отменён":"Экспорт не завершён");stage.Text=message;
             if(success)foreach(var row in stages)CompleteStage(row);
             else {int index=activeStage<0?stages.Count-1:activeStage;var row=stages[index];row.Meter.IsIndeterminate=false;row.Mark.IsChecked=false;row.State.Text=wasCancelled?"Отменено":"Ошибка";row.State.Foreground=wasCancelled?Brushes.Khaki:Brushes.Salmon;row.Meter.Foreground=row.State.Foreground;}
             timing.Text="Время: "+elapsed.Elapsed.ToString(@"m\:ss");SetInformation(information,diagnostics);
-            outputPath=path;jobPath=job;folder.Visibility=success?Visibility.Visible:Visibility.Collapsed;journal.Visibility=Directory.Exists(job)?Visibility.Visible:Visibility.Collapsed;
+            outputPath=path;jobPath=job;folder.Visibility=success&&!IsAnalysis?Visibility.Visible:Visibility.Collapsed;journal.Visibility=Directory.Exists(job)?Visibility.Visible:Visibility.Collapsed;
             primary.Visibility=Visibility.Collapsed;secondary.Content="Закрыть";secondary.IsEnabled=true;secondary.IsDefault=true;
         }
     }
@@ -241,7 +251,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.22";
+        const string Version="0.15.23";
         NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;
@@ -340,8 +350,7 @@ namespace CorelDXFAlpha {
             summary=new TextBlock {Text="",TextWrapping=TextWrapping.Wrap};top.Children.Add(summary);
             var results=new Grid();Grid.SetRow(results,1);root.Children.Add(results);
             issueRow=new RowDefinition {Height=new GridLength(0)};results.RowDefinitions.Add(issueRow);
-            results.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
-            var journalRow=new RowDefinition {MinHeight=80};results.RowDefinitions.Add(journalRow);
+
             issueList=new ListBox {Margin=new Thickness(0,6,0,0),Visibility=Visibility.Collapsed,Background=new SolidColorBrush(Color.FromRgb(27,34,40)),Foreground=Brushes.White,BorderBrush=Brushes.SlateGray,FontSize=13};results.Children.Add(issueList);
             ScrollViewer.SetHorizontalScrollBarVisibility(issueList,ScrollBarVisibility.Disabled);
             ScrollViewer.SetVerticalScrollBarVisibility(issueList,ScrollBarVisibility.Auto);
@@ -351,10 +360,8 @@ namespace CorelDXFAlpha {
             issueStyle.Setters.Add(new Setter(Control.MarginProperty,new Thickness(0,0,0,4)));
             issueList.ItemContainerStyle=issueStyle;
             results.SizeChanged+=(s,e)=>{
-                double room=Math.Max(0,results.ActualHeight-8),journalMin=Math.Min(80,room/3);
-                journalRow.MinHeight=journalMin;
-                issueRow.MinHeight=issueList.Visibility==Visibility.Visible?Math.Min(80,room-journalMin):0;
-                issueRow.MaxHeight=Math.Max(issueRow.MinHeight,room-journalMin);
+                issueRow.MinHeight=issueList.Visibility==Visibility.Visible?Math.Min(80,results.ActualHeight):0;
+                issueRow.MaxHeight=Math.Max(issueRow.MinHeight,results.ActualHeight);
             };
             issueList.SelectionChanged+=(s,e)=>{if(System.Windows.Input.Mouse.LeftButton!=System.Windows.Input.MouseButtonState.Pressed)TryFocusIssue();};
             issueList.PreviewMouseLeftButtonUp+=(s,e)=>{
@@ -363,14 +370,11 @@ namespace CorelDXFAlpha {
                 if(item!=null&&item.IsSelected)TryFocusIssue();
             };
             issueSplitter=new GridSplitter {Height=8,HorizontalAlignment=HorizontalAlignment.Stretch,VerticalAlignment=VerticalAlignment.Center,ResizeDirection=GridResizeDirection.Rows,ResizeBehavior=GridResizeBehavior.PreviousAndNext,Background=Brushes.SlateGray,Visibility=Visibility.Collapsed,ToolTip="Потяните вверх или вниз, чтобы изменить высоту списка ошибок"};
-            issueSplitter.DragCompleted+=(s,e)=>{if(issueRow.ActualHeight>0)issueAreaHeight=issueRow.ActualHeight;};Grid.SetRow(issueSplitter,1);results.Children.Add(issueSplitter);
+            issueSplitter.DragCompleted+=(s,e)=>{if(issueRow.ActualHeight>0)issueAreaHeight=issueRow.ActualHeight;};
             log=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Background=new SolidColorBrush(Color.FromRgb(27,34,40)),Foreground=Brushes.White,Margin=new Thickness(0,6,0,0)};
-            Grid.SetRow(log,2);results.Children.Add(log);
+            // Internal journal buffer; displayed in the operation window, not the docker.
             var bottom=new StackPanel();root.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});Grid.SetRow(bottom,2);root.Children.Add(bottom);
-            var journal=ThreeColumns();bottom.Children.Add(journal);
-            CellButton(journal,0,"Открыть",()=>{Directory.CreateDirectory(job??Home);Process.Start("explorer.exe",job??Home);}).ToolTip="Открыть папку журнала";
-            CellButton(journal,1,"Копировать",CopyLog).ToolTip="Копировать журнал";
-            mail=CellButton(journal,2,"Отправить",SendReport);mail.ToolTip="Отправить отчёт на почту";mail.IsEnabled=false;
+            mail=new Button {IsEnabled=false}; // Internal report state; no journal toolbar in the docker.
             updates=Button(bottom,"Установить обновление",UpdateAction);updates.Visibility=Visibility.Collapsed;
             updateStatus=new TextBlock {Text="Канал обновлений: бета",TextWrapping=TextWrapping.Wrap,FontSize=11};bottom.Children.Add(updateStatus);
             Content=root;
@@ -540,8 +544,8 @@ namespace CorelDXFAlpha {
         void SetIssueVisibility(bool visible) {
             if(!visible&&issueRow.ActualHeight>0)issueAreaHeight=issueRow.ActualHeight;
             issueRow.MinHeight=visible?Math.Min(80,issueRow.MaxHeight):0;
-            issueRow.Height=new GridLength(visible?Math.Max(80,issueAreaHeight):0);
-            issueList.Visibility=issueSplitter.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
+            issueRow.Height=visible?new GridLength(1,GridUnitType.Star):new GridLength(0);
+            issueList.Visibility=visible?Visibility.Visible:Visibility.Collapsed;
         }
         void AddIssueItem(int number,string kind,string layer,double x,double y) {
             var card=new StackPanel();
@@ -1351,15 +1355,23 @@ namespace CorelDXFAlpha {
                 if(ownGroup)doc.EndCommandGroup();
             }catch{if(ownGroup)doc.EndCommandGroup();if(ownGroup&&changed)doc.Undo();throw;}
             finally{RestoreSourceSelection(doc,selectionBefore);}
-            if(issueMarkers.Count>0){SetIssueVisibility(true);AddLog("Щёлкните ошибку для приближения. Высота списка регулируется разделителем над журналом. Розовые метки — отдельный непечатаемый слой; Ctrl+Z отменяет метки.");}
+            if(issueMarkers.Count>0){SetIssueVisibility(true);AddLog("Щёлкните ошибку для приближения. Розовые метки — отдельный непечатаемый слой; Ctrl+Z отменяет метки.");}
             TracePhase("marks.done");
+        }
+        void UpdateCheckFindings(Dictionary<string,object> result) {
+            if(exportWindow==null||!exportWindow.IsAnalysis||result.ContainsKey("needs_preparation"))return;
+            if(!result.ContainsKey("issue_counts"))return;
+            var counts=(Dictionary<string,object>)result["issue_counts"];int total=0;var parts=new List<string>();
+            foreach(var item in counts){int n=Convert.ToInt32(item.Value);total+=n;if(n>0)parts.Add(IssueName(item.Key)+": "+n);}
+            exportWindow.SetFindings("Найдено замечаний: "+total+(parts.Count>0?"\n"+String.Join("; ",parts.ToArray()):""));
         }
         async Task<Dictionary<string,object>> Work(Dictionary<string,object> packet) {
             VerifyCorelThread("worker.begin");
             File.WriteAllText(Path.Combine(job,"geometry.json"),json.Serialize(packet));
             string result=Path.Combine(job,"result.json");if(File.Exists(result))File.Delete(result);
             var timer=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromMilliseconds(250)};
-            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null,d!=null&&d.ContainsKey("phase")?Convert.ToString(d["phase"]):null);}}catch{}};
+            string lastCheckProgress=null;
+            timer.Tick+=(s,e)=>{try {var data=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));status.Text=(string)data["message"];if(exportWindow!=null){var d=data.ContainsKey("details")?data["details"] as Dictionary<string,object>:null;if(exportWindow.IsAnalysis){string key=status.Text+"|"+(d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):"");if(key!=lastCheckProgress){lastCheckProgress=key;AddLog("Этап: "+key.Replace("|"," · слой "));}}exportWindow.Report(status.Text,d!=null&&d.ContainsKey("done")?Convert.ToInt32(d["done"]):-1,d!=null&&d.ContainsKey("total")?Convert.ToInt32(d["total"]):0,d!=null&&d.ContainsKey("layer")?Convert.ToString(d["layer"]):null,d!=null&&d.ContainsKey("phase")?Convert.ToString(d["phase"]):null);}}catch{}};
             timer.Start();
             try {
                 using(var process=StartWorker(false)){
@@ -1368,6 +1380,7 @@ namespace CorelDXFAlpha {
                     if(process.ExitCode!=0){var state=json.Deserialize<Dictionary<string,object>>(ReadSharedText(Path.Combine(job,"status.json")));if(cancelled||Convert.ToString(state["state"])=="cancelled")throw new OperationCanceledException((string)state["message"]);throw new InvalidOperationException((string)state["message"]);}
                 }
                 var response=json.Deserialize<Dictionary<string,object>>(ReadSharedText(result));
+                UpdateCheckFindings(response);
                 // A late cancellation cannot undo an already published file.
                 if(cancelled&&!response.ContainsKey("saved_dxf"))throw new OperationCanceledException("Операция отменена. DXF не изменён.");
                 return response;
@@ -1380,16 +1393,15 @@ namespace CorelDXFAlpha {
         [DllImport("user32.dll")]static extern bool EnableWindow(IntPtr window,bool enabled);
         [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr window);
         void Run(string mode){StartOnCorelThread(()=>{
-            if(mode!="export"){RunOnUi(mode);return;}
             if(busy||exportWindow!=null)return;
-            exportWindow=new ExportProgressWindow(separateNear.IsChecked==true,separateTrash.IsChecked==true,optimized.IsChecked==true,routeEnabled.IsChecked==true,joinEnabled.IsChecked==true);exportOutcome=null;cancelled=false;job=null;
+            exportWindow=new ExportProgressWindow(separateNear.IsChecked==true,separateTrash.IsChecked==true,optimized.IsChecked==true,routeEnabled.IsChecked==true,joinEnabled.IsChecked==true,mode);exportOutcome=null;cancelled=false;job=null;
             IntPtr owner=Process.GetCurrentProcess().MainWindowHandle;
             if(owner!=IntPtr.Zero)new System.Windows.Interop.WindowInteropHelper(exportWindow).Owner=owner;
             bool restoreOwner=owner!=IntPtr.Zero&&IsWindowEnabled(owner);
             var window=exportWindow;
             exportWindow.CancelRequested+=()=>{cancelled=true;if(job!=null)File.WriteAllText(Path.Combine(job,"cancel"),"cancel");};
             exportProgressTimer=new DispatcherTimer(DispatcherPriority.Normal) {Interval=TimeSpan.FromMilliseconds(250)};
-            string last=null;exportProgressTimer.Tick+=(s,e)=>{if(status.Text!=last){last=status.Text;exportWindow.Report(last,-1,0,null);}};exportProgressTimer.Start();
+            string last=null;exportProgressTimer.Tick+=(s,e)=>{if(status.Text!=last){last=status.Text;exportWindow.Report(last,-1,0,null);}if(exportWindow.IsAnalysis)exportWindow.SetJournal(log.Text);};exportProgressTimer.Start();
             Action cleanup=()=>{
                 if(exportProgressTimer!=null){exportProgressTimer.Stop();exportProgressTimer=null;}
                 if(Object.ReferenceEquals(exportWindow,window))exportWindow=null;
@@ -1404,12 +1416,13 @@ namespace CorelDXFAlpha {
                 // ContentRendered and idle/background work can be starved by
                 // pending native messages outside Corel's active window. Queue
                 // the start at Normal after Show returns, not via that event.
-                Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(()=>{if(cancelled)window.Finish(false,true,"Экспорт отменён до начала обработки.","DXF не изменён.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
+                Dispatcher.BeginInvoke(DispatcherPriority.Normal,new Action(()=>{if(cancelled)window.Finish(false,true,mode!="export"?"Расчёт отменён до начала обработки.":"Экспорт отменён до начала обработки.","Документ не обработан.",null,null);else StartOnCorelThread(()=>RunOnUi(mode));}));
             }
             catch{cleanup();window.Finish(false,false,"Не удалось запустить окно экспорта.","DXF не изменён.",null,null);window.Close();throw;}
         });}
         async void RunOnUi(string mode) {
             if(busy)return;
+            bool operationCompleted=false;
             Busy(true);cancelled=false;acceptInfoOmission=false;job=Path.Combine(Home,"jobs",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(job);log.Clear();summary.Text="";mail.IsEnabled=false;
             try {
                 VerifyCorelThread("run.begin");
@@ -1509,6 +1522,7 @@ namespace CorelDXFAlpha {
                 if(result.ContainsKey("geometry_guard"))foreach(Dictionary<string,object> detail in (IEnumerable)result["geometry_guard"])AddLog("Защита геометрии · "+detail["stage"]+" · слой "+detail["layer"]+" · объекты "+json.Serialize(detail["ids"])+": "+detail["reason"]+". Небезопасное изменение отклонено.");
                 if(result.ContainsKey("suggestions"))foreach(string suggestion in (IEnumerable)result["suggestions"])AddLog("Решение: "+suggestion);
                 if(mode=="check"){
+                    if(exportWindow!=null)exportWindow.Report("Результаты и метки на чертеже",-1,0,null,"marks");
                     try{ShowIssues(result);}
                     catch(COMException error){
                         TracePhase("marks.failed");
@@ -1526,11 +1540,16 @@ namespace CorelDXFAlpha {
                     status.Text="DXF сохранён. "+(result.ContainsKey("verification_summary")?(string)result["verification_summary"]:"");AddLog((string)result["saved_dxf"]);if(result["backup"]!=null)AddLog("Прежний файл: "+result["backup"]);}
                 else {status.Text=mode=="check"?(issueMarkers.Count>0?"Найдены места: "+issueMarkers.Count+". Выберите строку.":"Проверка завершена: замечаний нет."):"Оптимизация рассчитана для DXF";AddLog(mode=="check"?(moved+nearMoved+trash+zeroMoved>0?"Уникальная геометрия сохранена; дубли и мелкие подконтуры находятся на технических слоях.":"Геометрия исходных объектов не изменена."):(moved+nearMoved+trash+zeroMoved>0?"Дубли и мелкие подконтуры сохранены на технических слоях. Ctrl+Z отменяет переносы.":"Геометрия исходного CDR не изменена. Оптимизация применяется при экспорте DXF."));}
                 AddLog("Журнал сохранён.");
-                TracePhase("run.done");
+                TracePhase("run.done");operationCompleted=true;
             }catch(OperationCanceledException ex){cancelled=true;status.Text=ex.Message;AddLog(ex.Message);}
             catch(Exception ex){Failure(ex);}
             finally{
                 Busy(false);mail.IsEnabled=job!=null;
+                if(mode!="export"&&exportWindow!=null){
+                    if(operationCompleted&&mode=="optimize")exportWindow.Report("Результаты оптимизации",1,1,null,"result");
+                    if(exportOutcome!=null)UpdateCheckFindings(exportOutcome);
+                    exportWindow.Finish(operationCompleted&&!cancelled,cancelled,status.Text,log.Text,null,job);
+                }
                 if(mode=="export"&&exportWindow!=null){
                     bool saved=exportOutcome!=null&&exportOutcome.ContainsKey("saved_dxf");
                     string path=saved?(string)exportOutcome["saved_dxf"]:null;

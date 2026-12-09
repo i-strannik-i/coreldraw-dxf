@@ -28,7 +28,7 @@ class NativeProgressTests(unittest.TestCase):
                 '/reference:'+str(panel),*['/reference:'+str(framework/'WPF'/n) for n in ('PresentationFramework.dll','PresentationCore.dll','WindowsBase.dll')],
                 '/reference:System.Xaml.dll',str(root/'test_alpha_export_launch_native.cs')],check=True,capture_output=True)
             shutil.copy2(panel,tmp/panel.name)
-            for mode in ('cancel','empty-document'):
+            for mode in ('cancel','empty-document','check-cancel','check-empty-document'):
                 with self.subTest(mode=mode):
                     result=subprocess.run([str(exe),mode],capture_output=True,text=True,timeout=20)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -43,7 +43,7 @@ class NativeProgressTests(unittest.TestCase):
                 '/reference:'+str(panel),*['/reference:'+str(framework/'WPF'/n) for n in ('PresentationFramework.dll','PresentationCore.dll','WindowsBase.dll')],
                 '/reference:System.Xaml.dll',str(root/'test_alpha_progress_native.cs')],check=True,capture_output=True)
             shutil.copy2(panel,tmp/panel.name)
-            for mode in ('success','cancel','failure'):
+            for mode in ('success','cancel','failure','check-success','check-cancel','check-failure','optimize'):
                 with self.subTest(mode=mode):
                     result=subprocess.run([str(exe),mode,str(tmp)],capture_output=True,text=True,timeout=20)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -13,6 +13,29 @@ public class ProgressNativeTest {
     static void Check(bool value,string message){if(!value)throw new Exception(message);}
     [STAThread]public static int Main(string[] args){
         try{
+            if(args[0].StartsWith("check-")||args[0]=="optimize"){
+                bool optimize=args[0]=="optimize";
+                var check=new ExportProgressWindow(true,true,true,true,true,optimize?"optimize":"check");
+                Check(check.Title.Contains(optimize?"оптимизация":"тест"),"Check title missing");
+                bool dxf=false;foreach(var row in (System.Collections.IEnumerable)Field(check,"stages"))if((string)Field(row,"Key")=="dxf"||(string)Field(row,"Key")=="save")dxf=true;
+                Check(!dxf,"Test offered DXF/save stages");
+                check.SetFindings("Найдено замечаний: 7\nНаложение: 2; Пересечение: 5");
+                check.SetJournal("Чтение завершено\nПроверяется OUT");
+                Check(((TextBox)Field(check,"details")).Text.Contains("OUT"),"Live check journal absent");
+                Check(((TextBlock)Field(check,"findings")).Text.Contains("7"),"Finding count absent");
+                check.Report("Метки",1,2,"OUT",optimize?"result":"marks");
+                bool cancelled=args[0]=="check-cancel",success=args[0]=="check-success"||optimize;
+                if(cancelled)check.RequestCancel();
+                check.Finish(success,cancelled,"Итог проверки","Журнал проверки",null,args[1]);
+                Check(((TextBlock)Field(check,"heading")).Text==((optimize?"Оптимизация":"Проверка")+(success?" завершена":cancelled?" отменена":" не завершена")),"Check outcome mislabeled");
+                Check(Done(check,optimize?"result":"marks")==success,"Marks stage completion wrong");
+                Check(((Button)Field(check,"folder")).Visibility==Visibility.Collapsed,"Test offered a DXF folder");
+                Check(((TextBox)Field(check,"details")).Text.Contains("Журнал"),"Final journal missing");
+                var panel=new AlphaPanel(null);
+                Check(System.Windows.Media.VisualTreeHelper.GetParent((TextBox)Field(panel,"log"))==null,"Journal still occupies the docker");
+                Check(System.Windows.Media.VisualTreeHelper.GetParent((Button)Field(panel,"mail"))==null,"Journal toolbar still occupies the docker");
+                check.Close();Console.WriteLine("PASS "+args[0]);return 0;
+            }
             var w=new ExportProgressWindow();int cancels=0;w.CancelRequested+=()=>cancels++;
             w.Report("Поиск дублей",3,10,"CUT_OUT","duplicates");
             var meter=Meter(w,"duplicates");

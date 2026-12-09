@@ -30,16 +30,16 @@ public class ExportLaunchNativeTest {
                     if(++ticks>250){frame.Continue=false;}
                 };
                 timer.Start();
-                typeof(AlphaPanel).GetMethod("Run",Flags).Invoke(panel,new object[]{"export"});
+                typeof(AlphaPanel).GetMethod("Run",Flags).Invoke(panel,new object[]{args[0].StartsWith("check-")?"check":"export"});
                 returned=true;
                 Check(!nested,"Export nested a modal dispatcher before returning to the native host");
                 var window=(ExportProgressWindow)Field(panel,"exportWindow");
                 Check(window!=null&&window.IsVisible,"Progress window not shown");
                 Check(!IsWindowEnabled(owner),"Document editing was not blocked");
-                if(args[0]=="cancel")window.RequestCancel();
+                if(args[0].EndsWith("cancel"))window.RequestCancel();
                 Dispatcher.PushFrame(frame);timer.Stop();
                 Check((bool)Field(window,"completed"),"Export launch never ran or cancellation did not finish");
-                if(args[0]=="cancel")Check(Field(panel,"job")==null,"Cancelled launch still created a job");
+                if(args[0].EndsWith("cancel"))Check(Field(panel,"job")==null,"Cancelled launch still created a job");
                 window.Close();
                 Check(Field(panel,"exportWindow")==null,"Closed progress window retained");
                 Check(IsWindowEnabled(owner),"Document editing stayed blocked");
