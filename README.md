@@ -8,6 +8,7 @@
 
 | Информация | Документ |
 |---|---|
+| Что реализовано и где ограничения | [Состояние требований](developer_docs/STATUS.md) |
 | Что за что отвечает | [Архитектура](developer_docs/ARCHITECTURE.md), [полный указатель модулей](developer_docs/MODULE_INDEX.md) |
 | Что происходит после «Экспорт» | [Последовательность](developer_docs/EXPORT_PIPELINE.md) |
 | Соединение, упрощение, порядок пути, защита | [Геометрия](developer_docs/GEOMETRY.md) |
