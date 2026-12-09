@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Collections;
 using System.Collections.Generic;
@@ -15,6 +15,33 @@ using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace CorelDXFAlpha {
+    // Presentation only: lengths come from the per-layer routing result in mm.
+    public static class RouteReportPresentation {
+        static readonly CultureInfo Russian=CultureInfo.GetCultureInfo("ru-RU");
+        static string Metres(object value){return (Convert.ToDouble(value,CultureInfo.InvariantCulture)/1000.0).ToString("0.00",Russian);}
+        public static List<string[]> Rows(Dictionary<string,object> report) {
+            var rows=new List<string[]>();
+            if(report==null||!report.ContainsKey("enabled")||!Convert.ToBoolean(report["enabled"])||!report.ContainsKey("layers"))return rows;
+            var layers=report["layers"] as IEnumerable;if(layers==null)return rows;
+            double before=0,after=0;
+            foreach(Dictionary<string,object> layer in layers){
+                double a=Convert.ToDouble(layer["travel_before_mm"],CultureInfo.InvariantCulture),b=Convert.ToDouble(layer["travel_after_mm"],CultureInfo.InvariantCulture);
+                rows.Add(new[]{Convert.ToString(layer["layer"]),Metres(a),Metres(b)});before+=a;after+=b;
+            }
+            if(rows.Count>0)rows.Add(new[]{"Всего",Metres(before),Metres(after)});
+            return rows;
+        }
+        public static string Text(Dictionary<string,object> report) {
+            var rows=Rows(report);
+            if(rows.Count==0)return "Порядок пути отключён или расчёт по слоям не выполнен.";
+            int width=4;foreach(var row in rows)width=Math.Max(width,row[0].Length);
+            var text=new System.Text.StringBuilder("Холостой путь по слоям\n");
+            text.AppendLine("Слой".PadRight(width)+"  "+"До, м".PadLeft(12)+"  "+"После, м".PadLeft(12));
+            foreach(var row in rows)text.AppendLine(row[0].PadRight(width)+"  "+row[1].PadLeft(12)+"  "+row[2].PadLeft(12));
+            text.Append("Только переходы внутри каждого рабочего слоя; без переходов между слоями и от начала координат станка. CAM может изменить порядок.");
+            return text.ToString();
+        }
+    }
     // Corel owns the thread's native message loop. Some of its loops consume
     // registered WPF queue messages without dispatching them: the panel still
     // receives mouse input, but ContentRendered, timers and async continuations
@@ -127,6 +154,8 @@ namespace CorelDXFAlpha {
         public bool IsAnalysis {get;private set;}
         string operation;
         TextBox details;
+        ScrollViewer journalScroll;
+        StackPanel routeTable;
         List<StageRow> stages=new List<StageRow>();
         int activeStage=-1;
         Button primary,secondary,folder,journal,more;
@@ -163,7 +192,10 @@ namespace CorelDXFAlpha {
                 AddStage(meters,"save","Сохранение файла",true);
             }
             timing=new TextBlock {Text="Время: 0:00 · галочка — этап завершён",Margin=new Thickness(0,8,0,10),Foreground=Brushes.LightGray};meters.Children.Add(timing);
-            details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Каждый рабочий слой обрабатывается отдельно. INFO и # не участвуют в проверках и оптимизации. Галочки показывают результат выполнения; настройки задаются в основной панели."};Grid.SetRow(details,3);root.Children.Add(details);
+            var journalContent=new StackPanel();
+            details=new TextBox {IsReadOnly=true,TextWrapping=TextWrapping.Wrap,Padding=new Thickness(10),Background=new SolidColorBrush(Color.FromRgb(28,35,41)),Foreground=Brushes.White,Text="Каждый рабочий слой обрабатывается отдельно. INFO и # не участвуют в проверках и оптимизации. Галочки показывают результат выполнения; настройки задаются в основной панели."};journalContent.Children.Add(details);
+            routeTable=new StackPanel {Margin=new Thickness(10),Visibility=Visibility.Collapsed};journalContent.Children.Add(routeTable);
+            journalScroll=new ScrollViewer {Content=journalContent,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Background=new SolidColorBrush(Color.FromRgb(28,35,41))};Grid.SetRow(journalScroll,3);root.Children.Add(journalScroll);
             var buttons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};Grid.SetRow(buttons,4);root.Children.Add(buttons);
             folder=MakeButton("Папка DXF");folder.Visibility=Visibility.Collapsed;folder.Click+=(s,e)=>{if(!String.IsNullOrEmpty(outputPath))Process.Start("explorer.exe","/select,\""+outputPath+"\"");};buttons.Children.Add(folder);
             journal=MakeButton("Журнал");journal.Visibility=Visibility.Collapsed;journal.Click+=(s,e)=>{if(Directory.Exists(jobPath))Process.Start("explorer.exe",jobPath);};buttons.Children.Add(journal);
@@ -176,9 +208,30 @@ namespace CorelDXFAlpha {
             ActivateStage("read");
         }
         public void SetFindings(string text){if(IsAnalysis)findings.Text=text;}
-        public void SetJournal(string text){if(IsAnalysis&&details.Text!=text){details.Text=text;details.ScrollToEnd();}}
+        public void SetJournal(string text){if(IsAnalysis&&details.Text!=text){details.Text=text;journalScroll.ScrollToEnd();}}
+        public void SetRouteReport(Dictionary<string,object> report) {
+            routeTable.Children.Clear();routeTable.Visibility=Visibility.Collapsed;
+            var rows=RouteReportPresentation.Rows(report);if(rows.Count==0)return;
+            routeTable.Visibility=Visibility.Visible;
+            routeTable.Children.Add(new TextBlock {Text="Холостой путь по слоям",FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,10)});
+            var table=new Grid();
+            table.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            table.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            table.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            rows.Insert(0,new[]{"Слой","До, м","После, м"});
+            for(int i=0;i<rows.Count;i++){
+                table.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});
+                var line=new Border {BorderBrush=Brushes.DimGray,BorderThickness=new Thickness(0,0,0,1)};Grid.SetRow(line,i);Grid.SetColumnSpan(line,3);table.Children.Add(line);
+                for(int j=0;j<3;j++){
+                    var cell=new TextBlock {Text=rows[i][j],Margin=new Thickness(0,4,0,4),TextWrapping=TextWrapping.Wrap,HorizontalAlignment=j==0?HorizontalAlignment.Left:HorizontalAlignment.Right,FontWeight=i==0||i==rows.Count-1?FontWeights.Bold:FontWeights.Normal};
+                    Grid.SetRow(cell,i);Grid.SetColumn(cell,j);table.Children.Add(cell);
+                }
+            }
+            routeTable.Children.Add(table);
+            routeTable.Children.Add(new TextBlock {Text="Переходы только внутри каждого рабочего слоя. Без межслойных переходов и движения от начала координат станка. CAM может изменить порядок.",TextWrapping=TextWrapping.Wrap,Foreground=Brushes.LightGray,Margin=new Thickness(0,10,0,0)});
+        }
         void AddStage(Panel parent,string key,string title,bool enabled) {
-            var row=new Grid {Margin=new Thickness(0,3,0,3),MinHeight=28};
+            var row=new Grid {Margin=new Thickness(0,2,0,2),MinHeight=22};
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(130)});
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(88)});
@@ -221,7 +274,7 @@ namespace CorelDXFAlpha {
         void ToggleDetails() {
             diagnosticsVisible=!diagnosticsVisible;more.Content=diagnosticsVisible?"Скрыть подробности":"Подробности";
             details.Text=mainInformation+(diagnosticsVisible?"\n\nПодробности обработки\n\n"+diagnosticInformation:"");
-            details.ScrollToHome();
+            journalScroll.ScrollToHome();
         }
         public Task<bool> ConfirmAsync(string message,string diagnostics=null) {
             if(cancelRequested)return Task.FromResult(false);
@@ -251,7 +304,7 @@ namespace CorelDXFAlpha {
         public UserActionRequiredException(string message):base(message){}
     }
     public class AlphaPanel : UserControl {
-        const string Version="0.15.23";
+        const string Version="0.15.24";
         NativeDispatcherBridge nativeDispatcher;
         dynamic app;
         TextBlock status,summary;
@@ -375,7 +428,8 @@ namespace CorelDXFAlpha {
             // Internal journal buffer; displayed in the operation window, not the docker.
             var bottom=new StackPanel();root.RowDefinitions.Add(new RowDefinition {Height=GridLength.Auto});Grid.SetRow(bottom,2);root.Children.Add(bottom);
             mail=new Button {IsEnabled=false}; // Internal report state; no journal toolbar in the docker.
-            updates=Button(bottom,"Установить обновление",UpdateAction);updates.Visibility=Visibility.Collapsed;
+            updates=Button(bottom,"Обновить плагин",UpdateAction);updates.Visibility=Visibility.Collapsed;
+            updates.Background=new SolidColorBrush(Color.FromRgb(0,140,200));updates.Foreground=Brushes.White;updates.BorderBrush=Brushes.LightSkyBlue;updates.FontWeight=FontWeights.Bold;updates.Padding=new Thickness(10,10,10,10);updates.HorizontalAlignment=HorizontalAlignment.Stretch;
             updateStatus=new TextBlock {Text="Канал обновлений: бета",TextWrapping=TextWrapping.Wrap,FontSize=11};bottom.Children.Add(updateStatus);
             Content=root;
             Directory.CreateDirectory(Home);
@@ -466,12 +520,14 @@ namespace CorelDXFAlpha {
                 updateStatus.Text="Проверка GitHub и папки beta…";
                 updateJob=Path.Combine(Home,"updates",Guid.NewGuid().ToString("N"));Directory.CreateDirectory(updateJob);
                 await RunUpdateWorker(updateJob,false);
-                updateInfo=json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(updateJob,"update.json")));
-                bool available=Convert.ToBoolean(updateInfo["available"]);
-                updates.Visibility=available?Visibility.Visible:Visibility.Collapsed;
-                updateStatus.Text=available?"Доступна бета "+updateInfo["version"]+". Установка начнётся после закрытия Corel.":"Установлена актуальная бета "+Version;
+                ShowUpdateInfo(json.Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(updateJob,"update.json"))));
             }catch(Exception error){updateInfo=null;updates.Visibility=Visibility.Collapsed;updateStatus.Text=manual?error.Message:"Проверка обновлений временно недоступна";}
             finally{checkingUpdates=false;updates.IsEnabled=true;}
+        }
+        void ShowUpdateInfo(Dictionary<string,object> info) {
+            updateInfo=info;bool available=Convert.ToBoolean(info["available"]);
+            updates.Content="Обновить плагин · "+info["version"];updates.Visibility=available?Visibility.Visible:Visibility.Collapsed;
+            updateStatus.Text=available?"Доступна бета "+info["version"]+". Установка начнётся после закрытия Corel.":"Установлена актуальная бета "+Version;
         }
         async void UpdateAction() {
             if(checkingUpdates)return;
@@ -1495,7 +1551,7 @@ namespace CorelDXFAlpha {
                 }
                 if(result.ContainsKey("route_report")){
                     var rr=(Dictionary<string,object>)result["route_report"];
-                    if(rr.ContainsKey("travel_before_mm"))AddLog("Расчётный холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");
+                    AddLog(RouteReportPresentation.Text(rr));
                 }
                 if(result.ContainsKey("blocked_export")) {
                     exportOutcome=result;ShowIssues(result);status.Text=(string)result["message"];return;
@@ -1558,7 +1614,11 @@ namespace CorelDXFAlpha {
                     if(exportOutcome!=null){
                         if(exportOutcome.ContainsKey("issue_counts")){var counts=(Dictionary<string,object>)exportOutcome["issue_counts"];var notes=new List<string>();foreach(var item in counts)notes.Add(IssueName(item.Key)+": "+item.Value);lines.Add("Замечания геометрии и DXF: "+(notes.Count>0?String.Join("; ",notes.ToArray()):"нет"));}
                         if(exportOutcome.ContainsKey("loop_repair")){var lr=(Dictionary<string,object>)exportOutcome["loop_repair"];if(Convert.ToInt32(lr["applied"])>0)lines.Add("Возвратные петли: исправлено "+lr["applied"]+". Исходный CDR не менялся.");}
-                        if(exportOutcome.ContainsKey("route_report")){var rr=exportOutcome["route_report"] as Dictionary<string,object>;if(rr!=null&&rr.ContainsKey("travel_before_mm"))lines.Add("Холостой путь внутри слоёв: "+Number(rr["travel_before_mm"]).ToString("0.0")+" → "+Number(rr["travel_after_mm"]).ToString("0.0")+" мм. CAM может изменить порядок.");}
+                        if(exportOutcome.ContainsKey("route_report")){
+                            var rr=exportOutcome["route_report"] as Dictionary<string,object>;
+                            exportWindow.SetRouteReport(rr);
+                            if(RouteReportPresentation.Rows(rr).Count==0)lines.Add(RouteReportPresentation.Text(rr));
+                        }
                     }
                     if(job!=null)lines.Add("Журнал: "+job);
                     exportWindow.Finish(saved,cancelled,status.Text,String.Join("\n\n",lines.ToArray()),path,job,exportOutcome!=null&&exportOutcome.ContainsKey("verification_details")?(string)exportOutcome["verification_details"]:null);

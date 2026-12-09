@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
@@ -37,6 +38,26 @@ public class ProgressNativeTest {
                 check.Close();Console.WriteLine("PASS "+args[0]);return 0;
             }
             var w=new ExportProgressWindow();int cancels=0;w.CancelRequested+=()=>cancels++;
+            var report=new Dictionary<string,object>{{"enabled",true},{"layers",new object[]{
+                new Dictionary<string,object>{{"layer","D4"},{"travel_before_mm",31947.7694},{"travel_after_mm",15043.7}},
+                new Dictionary<string,object>{{"layer","V90_3mm"},{"travel_before_mm",60842.11957},{"travel_after_mm",26418.98329}}
+            }}};
+            var rows=RouteReportPresentation.Rows(report);
+            Check(rows.Count==3&&rows[0][1]=="31,95"&&rows[0][2]=="15,04"&&rows[2][0]=="Всего"&&rows[2][1]=="92,79"&&rows[2][2]=="41,46","Route metres, layer data or totals wrong");
+            Check(RouteReportPresentation.Text(report).Contains("V90_3mm")&&RouteReportPresentation.Text(report).Contains("После, м"),"Saved route journal missing columns/layers");
+            w.SetRouteReport(report);
+            Check(((StackPanel)Field(w,"routeTable")).Visibility==Visibility.Visible,"Final route table hidden");
+            w.SetRouteReport(new Dictionary<string,object>{{"enabled",false}});
+            Check(((StackPanel)Field(w,"routeTable")).Visibility==Visibility.Collapsed&&((StackPanel)Field(w,"routeTable")).Children.Count==0,"Disabled routing retained stale report");
+            Check(RouteReportPresentation.Rows(null).Count==0,"Missing calculation presented as zero distance");
+            w.SetRouteReport(report);
+            var updatePanel=new AlphaPanel(null);var updateButton=(Button)Field(updatePanel,"updates");
+            Check(updateButton.Visibility==Visibility.Collapsed,"Update offered before detection");
+            var show=typeof(AlphaPanel).GetMethod("ShowUpdateInfo",BindingFlags.NonPublic|BindingFlags.Instance);
+            show.Invoke(updatePanel,new object[]{new Dictionary<string,object>{{"available",true},{"version","99.0.0"}}});
+            Check(updateButton.Visibility==Visibility.Visible&&updateButton.Content.ToString()=="Обновить плагин · 99.0.0"&&updateButton.FontWeight==FontWeights.Bold,"New version lacks prominent actionable update");
+            show.Invoke(updatePanel,new object[]{new Dictionary<string,object>{{"available",false},{"version","0.0.0"}}});
+            Check(updateButton.Visibility==Visibility.Collapsed,"Current version still offers update");
             w.Report("Поиск дублей",3,10,"CUT_OUT","duplicates");
             var meter=Meter(w,"duplicates");
             Check(Done(w,"read")&&!Done(w,"duplicates"),"Checkbox must indicate completion, not percentage");
