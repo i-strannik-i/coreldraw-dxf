@@ -1,0 +1,245 @@
+{
+  "as_of": "2026-12-09",
+  "history": [
+    {
+      "snapshot": "stabilization-0.15.17",
+      "version": "0.15.17",
+      "status": "failed",
+      "automatic_tests": {
+        "passed": false,
+        "count": 186,
+        "suites": [
+          "test_dxf_topology",
+          "test_loop_repair",
+          "test_contained_duplicates",
+          "test_geometry_guard",
+          "test_alpha_progress_native",
+          "test_alpha_zero_separation",
+          "test_alpha_capture_native",
+          "test_alpha_quarantine_native",
+          "test_alpha_short_repair",
+          "test_alpha_path_prepare",
+          "test_alpha_worker",
+          "test_alpha_export_review",
+          "test_cutting_profiles",
+          "test_alpha_diagnostics",
+          "test_alpha_installer",
+          "test_alpha_workspace",
+          "test_native_updates",
+          "test_release_publication",
+          "test_corel_contours",
+          "test_corel_route",
+          "test_corel_closed_route",
+          "test_corel_continuous",
+          "test_corel_network_route",
+          "test_stabilization"
+        ]
+      },
+      "case_results": [
+        {
+          "case": "R1",
+          "status": "passed"
+        },
+        {
+          "case": "R2",
+          "status": "passed"
+        },
+        {
+          "case": "R3",
+          "status": "passed"
+        },
+        {
+          "case": "R4",
+          "status": "passed"
+        },
+        {
+          "case": "R5",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "snapshot": "stabilization-0.15.21-release",
+      "version": "0.15.21",
+      "status": "passed",
+      "automatic_tests": {
+        "passed": true,
+        "count": 205,
+        "suites": [
+          "test_dxf_topology",
+          "test_loop_repair",
+          "test_contained_duplicates",
+          "test_geometry_guard",
+          "test_alpha_progress_native",
+          "test_alpha_zero_separation",
+          "test_alpha_capture_native",
+          "test_alpha_quarantine_native",
+          "test_alpha_short_repair",
+          "test_alpha_path_prepare",
+          "test_alpha_worker",
+          "test_alpha_export_review",
+          "test_cutting_profiles",
+          "test_alpha_diagnostics",
+          "test_alpha_installer",
+          "test_alpha_workspace",
+          "test_native_updates",
+          "test_release_publication",
+          "test_corel_contours",
+          "test_corel_route",
+          "test_corel_closed_route",
+          "test_corel_continuous",
+          "test_corel_network_route",
+          "test_stabilization"
+        ]
+      },
+      "case_results": [
+        {
+          "case": "R1",
+          "status": "passed"
+        },
+        {
+          "case": "R2",
+          "status": "passed"
+        },
+        {
+          "case": "R3",
+          "status": "passed"
+        },
+        {
+          "case": "R4",
+          "status": "passed"
+        },
+        {
+          "case": "R5",
+          "status": "passed"
+        },
+        {
+          "case": "R6",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "snapshot": "stabilization-0.15.21-final",
+      "version": "0.15.21",
+      "status": "passed",
+      "automatic_tests": {
+        "passed": true,
+        "count": 208,
+        "suites": [
+          "test_dxf_topology",
+          "test_loop_repair",
+          "test_contained_duplicates",
+          "test_geometry_guard",
+          "test_alpha_progress_native",
+          "test_alpha_zero_separation",
+          "test_alpha_capture_native",
+          "test_alpha_quarantine_native",
+          "test_alpha_short_repair",
+          "test_alpha_path_prepare",
+          "test_alpha_worker",
+          "test_alpha_export_review",
+          "test_cutting_profiles",
+          "test_alpha_diagnostics",
+          "test_alpha_installer",
+          "test_alpha_workspace",
+          "test_native_updates",
+          "test_release_publication",
+          "test_corel_contours",
+          "test_corel_route",
+          "test_corel_closed_route",
+          "test_corel_continuous",
+          "test_corel_network_route",
+          "test_stabilization"
+        ]
+      },
+      "case_results": [
+        {
+          "case": "R1",
+          "status": "passed"
+        },
+        {
+          "case": "R2",
+          "status": "passed"
+        },
+        {
+          "case": "R3",
+          "status": "passed"
+        },
+        {
+          "case": "R4",
+          "status": "passed"
+        },
+        {
+          "case": "R5",
+          "status": "passed"
+        },
+        {
+          "case": "R6",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "snapshot": "stabilization-0.15.22",
+      "version": "0.15.22",
+      "status": "passed",
+      "automatic_tests": {
+        "passed": true,
+        "count": 210,
+        "suites": [
+          "test_dxf_topology",
+          "test_loop_repair",
+          "test_contained_duplicates",
+          "test_geometry_guard",
+          "test_alpha_progress_native",
+          "test_alpha_zero_separation",
+          "test_alpha_capture_native",
+          "test_alpha_quarantine_native",
+          "test_alpha_short_repair",
+          "test_alpha_path_prepare",
+          "test_alpha_worker",
+          "test_alpha_export_review",
+          "test_cutting_profiles",
+          "test_alpha_diagnostics",
+          "test_alpha_installer",
+          "test_alpha_workspace",
+          "test_native_updates",
+          "test_release_publication",
+          "test_corel_contours",
+          "test_corel_route",
+          "test_corel_closed_route",
+          "test_corel_continuous",
+          "test_corel_network_route",
+          "test_stabilization"
+        ]
+      },
+      "case_results": [
+        {
+          "case": "R1",
+          "status": "passed"
+        },
+        {
+          "case": "R2",
+          "status": "passed"
+        },
+        {
+          "case": "R3",
+          "status": "passed"
+        },
+        {
+          "case": "R4",
+          "status": "passed"
+        },
+        {
+          "case": "R5",
+          "status": "passed"
+        },
+        {
+          "case": "R6",
+          "status": "passed"
+        }
+      ]
+    }
+  ]
+}
