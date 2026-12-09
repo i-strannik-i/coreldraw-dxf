@@ -1,0 +1,726 @@
+{
+  "schema": 1,
+  "kind": "public_aggregate_not_release_gate_input",
+  "as_of": "2026-12-09",
+  "version": "0.15.24",
+  "installer_sha256": "7f58c6f7e000a396c01f667060547e5f5cb13db86f6a01e1128bb51b0dba3711",
+  "runtime_sha256": "aca62844b52ba3ee0108efc41a91de9a4f9c47e3c1b091de18e5373583e1a3f3",
+  "status": "passed",
+  "automatic_tests": {
+    "passed": true,
+    "count": 210,
+    "suites": [
+      "test_dxf_topology",
+      "test_loop_repair",
+      "test_contained_duplicates",
+      "test_geometry_guard",
+      "test_alpha_progress_native",
+      "test_alpha_zero_separation",
+      "test_alpha_capture_native",
+      "test_alpha_quarantine_native",
+      "test_alpha_short_repair",
+      "test_alpha_path_prepare",
+      "test_alpha_worker",
+      "test_alpha_export_review",
+      "test_cutting_profiles",
+      "test_alpha_diagnostics",
+      "test_alpha_installer",
+      "test_alpha_workspace",
+      "test_native_updates",
+      "test_release_publication",
+      "test_corel_contours",
+      "test_corel_route",
+      "test_corel_closed_route",
+      "test_corel_continuous",
+      "test_corel_network_route",
+      "test_stabilization"
+    ]
+  },
+  "cases": [
+    {
+      "case": "R1",
+      "purpose": "Круговые дуги и рост точек",
+      "status": "passed",
+      "source_contours": 65,
+      "prepared_contours": 65,
+      "output_contours": 65,
+      "closed": 65,
+      "open": 0,
+      "vertices": 1247,
+      "arcs": 954,
+      "previous_vertices": 1694,
+      "joined": 0,
+      "closures": 0,
+      "travel_before_mm": 2153.685933583827,
+      "travel_after_mm": 2153.685933583827,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 0
+    },
+    {
+      "case": "R2",
+      "purpose": "Стыки и петли составного раскроя",
+      "status": "passed",
+      "source_contours": 93,
+      "prepared_contours": 93,
+      "output_contours": 91,
+      "closed": 87,
+      "open": 4,
+      "vertices": 651,
+      "arcs": 474,
+      "previous_vertices": 651,
+      "joined": 2,
+      "closures": 2,
+      "travel_before_mm": 24862.13279948391,
+      "travel_after_mm": 7843.661702146117,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 0
+    },
+    {
+      "case": "R3",
+      "purpose": "Мелкие участки и гравировка",
+      "status": "passed",
+      "source_contours": 656,
+      "prepared_contours": 656,
+      "output_contours": 577,
+      "closed": 229,
+      "open": 348,
+      "vertices": 3932,
+      "arcs": 2790,
+      "previous_vertices": 9312,
+      "joined": 79,
+      "closures": 0,
+      "travel_before_mm": 72985.27730022173,
+      "travel_after_mm": 28237.498891700743,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 0
+    },
+    {
+      "case": "R4",
+      "purpose": "Нулевые участки и составные кривые",
+      "status": "passed",
+      "source_contours": 255,
+      "prepared_contours": 255,
+      "output_contours": 255,
+      "closed": 255,
+      "open": 0,
+      "vertices": 2029,
+      "arcs": 1776,
+      "previous_vertices": null,
+      "joined": 0,
+      "closures": 0,
+      "travel_before_mm": 107200.56174556399,
+      "travel_after_mm": 14121.668391543306,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 0
+    },
+    {
+      "case": "R5",
+      "purpose": "Повторные участки и составная гравировка",
+      "status": "passed",
+      "source_contours": 796,
+      "prepared_contours": 792,
+      "output_contours": 792,
+      "closed": 684,
+      "open": 108,
+      "vertices": 34264,
+      "arcs": 31668,
+      "previous_vertices": null,
+      "joined": 0,
+      "closures": 0,
+      "travel_before_mm": 224074.5177536315,
+      "travel_after_mm": 132058.46839628537,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 0
+    },
+    {
+      "case": "R6",
+      "purpose": "Микропетли и примыкания гравировки",
+      "status": "passed",
+      "source_contours": 4740,
+      "prepared_contours": 4740,
+      "output_contours": 4732,
+      "closed": 4622,
+      "open": 110,
+      "vertices": 39098,
+      "arcs": 35411,
+      "previous_vertices": null,
+      "joined": 8,
+      "closures": 8,
+      "travel_before_mm": 930084.951162026,
+      "travel_after_mm": 485853.815316862,
+      "route_geometry_identical": true,
+      "source_unchanged": true,
+      "postcheck_complete": true,
+      "guard_events": 48
+    }
+  ],
+  "aspire": {
+    "application": "Aspire 12.504",
+    "reuse": "ordered_model_equivalence_to_previous_actual_import_not_new_visual_import",
+    "cases": [
+      {
+        "case": "R1",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 2,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 2,
+              "intersections": 3,
+              "self_loops": 0,
+              "reviewed_intersections": 3,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 1
+            }
+          }
+        ]
+      },
+      {
+        "case": "R2",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "Слой 1",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 87,
+            "open": 4,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 2,
+              "intersections": 6,
+              "self_loops": 0,
+              "reviewed_intersections": 6,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          }
+        ]
+      },
+      {
+        "case": "R3",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "CUT_IN",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 4,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "V90_0,1mm",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 100,
+            "open": 331,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 153,
+              "self_loops": 0,
+              "reviewed_intersections": 153,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "D5",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 109,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "CUT_OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 16,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          }
+        ]
+      },
+      {
+        "case": "R4",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "CUT_OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 2,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 1,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "CUT_IN",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 4,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "P-6",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 16,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "D4",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 232,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          }
+        ]
+      },
+      {
+        "case": "R5",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "V90_3mm",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 124,
+            "open": 108,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 4,
+              "intersections": 12,
+              "self_loops": 0,
+              "reviewed_intersections": 12,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 4,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "D4",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 392,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 8,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          }
+        ]
+      },
+      {
+        "case": "R6",
+        "geometry_identical_to_previously_imported": true,
+        "layers": [
+          {
+            "layer": "D9",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 12,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "D7",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 12,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "D4",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 3032,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "P_2.5mm",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 80,
+            "open": 4,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 2,
+              "intersections": 11,
+              "self_loops": 0,
+              "reviewed_intersections": 11,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 2,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "V90_3mm",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 902,
+            "open": 88,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 2,
+              "intersections": 171,
+              "self_loops": 0,
+              "reviewed_intersections": 171,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 2,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "V90_0.1mm",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 8,
+            "open": 12,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          },
+          {
+            "layer": "OUT",
+            "active_layer_verified": true,
+            "only_layer_selected": true,
+            "focused": true,
+            "closed": 18,
+            "open": 0,
+            "validator": {
+              "checked": true,
+              "v_carving_mode": false,
+              "zero_length": 0,
+              "overlaps": 0,
+              "intersections": 0,
+              "self_loops": 0,
+              "reviewed_intersections": 0,
+              "unresolved_intersections": 0
+            },
+            "review_proof_counts": {
+              "overlap_point_contacts": 0,
+              "overlap_endpoint_contacts": 0,
+              "intentional_shared_boundaries": 0
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "live_corel_2026_12_09": {
+    "cold_export_passed": true,
+    "repeated_export_passed": true,
+    "route_table_observed": true,
+    "compact_rows_observed": true,
+    "journal_table_saved": true,
+    "originals_unchanged": true,
+    "exports": [
+      {
+        "contours": 194,
+        "vertices": 2110,
+        "arcs": 1324,
+        "backup": false
+      },
+      {
+        "contours": 194,
+        "vertices": 2110,
+        "arcs": 1324,
+        "backup": true
+      }
+    ]
+  },
+  "installation": {
+    "files_verified": 1070,
+    "installed_verified": true
+  },
+  "update_checks": {
+    "checked_sources": 2,
+    "payload_version": "0.15.23",
+    "shared_download_verified": true,
+    "github_download_verified": true,
+    "installer_executed_by_download_test": false,
+    "available_button_native_test": "synthetic_newer_version"
+  }
+}

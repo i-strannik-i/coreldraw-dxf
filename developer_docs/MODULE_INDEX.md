@@ -538,7 +538,9 @@ Merge our toolbar into a closed Corel workspace without resetting it.
 
 ## C# / нативная панель
 
-[AlphaPanel.cs](../corel_alpha/AlphaPanel.cs): `NativeDispatcherBridge`, `ExportProgressWindow`, `UserActionRequiredException`, `AlphaPanel`.
+[AlphaPanel.cs](../corel_alpha/AlphaPanel.cs): `RouteReportPresentation`, `NativeDispatcherBridge`, `ExportProgressWindow`, `UserActionRequiredException`, `AlphaPanel`.
+
+`RouteReportPresentation.Rows/Text` переводят послойный отчёт мм → м, суммируют до округления и форматируют таблицу окна/текст журнала. `ExportProgressWindow.SetRouteReport` строит таблицу внутри прокручиваемого журнала. `AlphaPanel.ShowUpdateInfo` показывает выделенную кнопку только при `available=true`; `UpdateAction` скачивает, проверяет и запускает установщик через worker. Это представление результатов, не изменение геометрических алгоритмов.
 
 Основные узлы: `Run`, `RunOnUi`, `StartOnCorelThread`, `Capture`, `OpenCaptureCopy`, `ValidateCopyIds`, `RestoreCaptureSource`, `ReadShape`, `Work`, `Quarantine`, `SeparateZeros`, `ShowIssues`, `ConfirmExport`, `CheckUpdates`, `UpdateAction`. Сетевую геометрию здесь не искать: текущая цепочка вызывает `path_prepare`.
 
